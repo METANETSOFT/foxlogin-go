@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.1] - 2026-12-02
+
+### Changed
+
+- `NewAdminClient` accepts per-application secret keys (`sk_live_…`) as well as organization
+  API keys (`fk_live_…`). Other keys return an `*Error` with code `invalid_api_key`.
+
+### Added
+
+- `AdminOptions.SecretKey`, same as `APIKey` (wins when both are set).
+
 ## [0.3.0] - 2026-12-02
 
 ### Changed

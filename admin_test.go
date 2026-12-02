@@ -66,8 +66,56 @@ func TestAdminSendsAPIKeyAndMaps409(t *testing.T) {
 	}
 }
 
-func TestNewAdminClientRejectsNonTenantKey(t *testing.T) {
-	if _, err := foxlogin.NewAdminClient(foxlogin.AdminOptions{APIKey: "pk_live_eu_x"}); err == nil {
-		t.Fatal("expected an error for a non fk_ API key")
+func TestAdminAcceptsSecretKeyAsBearer(t *testing.T) {
+	var gotAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/applications/app_1/users/usr_eu_1" {
+			writeJSON(w, 404, nil)
+			return
+		}
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		writeJSON(w, 200, testUser())
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	for _, opts := range []foxlogin.AdminOptions{
+		{APIKey: "sk_live_eu_x", BaseURL: srv.URL},
+		{SecretKey: "sk_live_eu_y", BaseURL: srv.URL},
+	} {
+		admin, err := foxlogin.NewAdminClient(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user, err := admin.Users.Get(ctx, "app_1", "usr_eu_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user.ID != "usr_eu_1" {
+			t.Fatalf("user.ID = %q", user.ID)
+		}
+	}
+	if len(gotAuth) != 2 || gotAuth[0] != "Bearer sk_live_eu_x" || gotAuth[1] != "Bearer sk_live_eu_y" {
+		t.Fatalf("Authorization = %q", gotAuth)
+	}
+}
+
+func TestNewAdminClientRejectsOtherKeys(t *testing.T) {
+	for _, opts := range []foxlogin.AdminOptions{
+		{APIKey: "pk_live_eu_x"},
+		{SecretKey: "pk_live_eu_x"},
+		{},
+	} {
+		_, err := foxlogin.NewAdminClient(opts)
+		var fe *foxlogin.Error
+		if !errors.As(err, &fe) {
+			t.Fatalf("%+v: expected *foxlogin.Error, got %v", opts, err)
+		}
+		if fe.Code != "invalid_api_key" {
+			t.Fatalf("code = %q", fe.Code)
+		}
+		if fe.Message != "Use a secret key (sk_live_…) or an organization API key (fk_live_…)." {
+			t.Fatalf("message = %q", fe.Message)
+		}
 	}
 }

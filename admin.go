@@ -33,9 +33,13 @@ type CountryRestriction struct {
 
 // AdminOptions configures an AdminClient.
 type AdminOptions struct {
-	// APIKey is the tenant API key, "fk_live_...". Keep it on the server; never ship it to a
-	// client.
+	// APIKey is a secret key ("sk_live_...") for one application, or an organization API key
+	// ("fk_live_...") for all applications. Creating applications needs an organization key.
+	// Keep it on the server; never ship it to a client.
 	APIKey string
+	// SecretKey is the same as APIKey and reads well with FOXLOGIN_SECRET_KEY. When both are
+	// set, SecretKey wins.
+	SecretKey string
 	// BaseURL overrides the management API host. Used for tests and self-hosting.
 	BaseURL string
 	// HTTPClient is the HTTP client used for requests. Defaults to http.DefaultClient.
@@ -43,7 +47,8 @@ type AdminOptions struct {
 }
 
 // AdminClient is the management API client: applications and users, authenticated with a
-// tenant API key. Use it only on the server.
+// secret key ("sk_live_...", one application) or an organization API key ("fk_live_...", all
+// applications). Use it only on the server.
 type AdminClient struct {
 	base       string
 	key        string
@@ -53,11 +58,19 @@ type AdminClient struct {
 	Users        UsersService
 }
 
-// NewAdminClient creates the management API client. It returns an *Error if APIKey does not
-// start with "fk_".
+// NewAdminClient creates the management API client. It returns an *Error with code
+// "invalid_api_key" if the key starts with neither "sk_" nor "fk_".
 func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
-	if !strings.HasPrefix(opts.APIKey, "fk_") {
-		return nil, &Error{Status: 0, Code: "invalid_api_key", Message: "use a tenant API key (fk_live_...)"}
+	key := opts.APIKey
+	if opts.SecretKey != "" {
+		key = opts.SecretKey
+	}
+	if !strings.HasPrefix(key, "sk_") && !strings.HasPrefix(key, "fk_") {
+		return nil, &Error{
+			Status:  0,
+			Code:    "invalid_api_key",
+			Message: "Use a secret key (sk_live_…) or an organization API key (fk_live_…).",
+		}
 	}
 
 	base := opts.BaseURL
@@ -71,7 +84,7 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 		httpClient = http.DefaultClient
 	}
 
-	c := &AdminClient{base: base, key: opts.APIKey, httpClient: httpClient}
+	c := &AdminClient{base: base, key: key, httpClient: httpClient}
 	c.Applications = ApplicationsService{c: c}
 	c.Users = UsersService{c: c}
 	return c, nil
@@ -114,7 +127,8 @@ func (s ApplicationsService) Create(ctx context.Context, in CreateApplicationInp
 	return &out, nil
 }
 
-// List lists every application on the tenant.
+// List lists the applications the key reaches: all of them with an organization API key, only
+// its own application with a secret key.
 func (s ApplicationsService) List(ctx context.Context) ([]Application, error) {
 	var out struct {
 		Data []Application `json:"data"`

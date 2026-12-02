@@ -118,10 +118,13 @@ func RequireFoxLoginAuth(next http.Handler) http.Handler {
 
 ### Admin (management API)
 
-Use a **tenant** API key (`fk_live_...`) on your server only — never ship it to a client.
+Pass a secret key (`sk_live_...`) for one application, or an organization API key
+(`fk_live_...`) for all applications. Keep both on your server only. Never ship them to a
+client.
 
 ```go
-admin, err := foxlogin.NewAdminClient(foxlogin.AdminOptions{APIKey: os.Getenv("FOXLOGIN_API_KEY")})
+// A secret key belongs to one application. Copy it from the application's API keys tab.
+admin, err := foxlogin.NewAdminClient(foxlogin.AdminOptions{SecretKey: os.Getenv("FOXLOGIN_SECRET_KEY")})
 if err != nil {
 	log.Fatal(err)
 }
@@ -135,6 +138,19 @@ if err != nil {
 		fmt.Println("already exists as", fe.Details["user_id"])
 	}
 }
+```
+
+A secret key works only inside its own application, within the role you gave it (Full access,
+Read and write users, Read only). For work across applications, such as creating a new
+application, use an organization API key (page "API keys" in the dashboard). `APIKey` and
+`SecretKey` are the same option.
+
+```go
+org, err := foxlogin.NewAdminClient(foxlogin.AdminOptions{APIKey: os.Getenv("FOXLOGIN_API_KEY")})
+if err != nil {
+	log.Fatal(err)
+}
+app, err := org.Applications.Create(ctx, foxlogin.CreateApplicationInput{Name: "Anka Market", Region: "TR"})
 ```
 
 ## Errors
