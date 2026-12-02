@@ -32,14 +32,40 @@ if _, err := client.SignUp(ctx, foxlogin.SignUpInput{
 	log.Fatal(err) // always resolves to "verification_sent" on success
 }
 
-user, err := client.VerifySignUp(ctx, foxlogin.VerifySignUpInput{Email: "a@b.com", Code: "123456"})
+result, err := client.VerifySignUp(ctx, foxlogin.VerifySignUpInput{Email: "a@b.com", Code: "123456"})
 if err != nil {
 	log.Fatal(err)
 }
-fmt.Println("signed in as", user.Email)
+if result.MFARequired {
+	code := promptForCode() // from the app's UI
+	user, err := client.VerifyMfa(ctx, foxlogin.VerifyMfaInput{MFAToken: result.MFAToken, Code: code})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("signed in as", user.Email)
+} else {
+	fmt.Println("signed in as", result.User.Email)
+}
 
 // Later, anywhere in the app:
 token, err := client.GetToken(ctx) // refreshes automatically; "" when signed out
+```
+
+`SignIn`, `VerifySignUp`, `SignInWithCode` and `ConfirmPasswordReset` all return a
+`*foxlogin.SignInResult` with this same shape: either `User` is set (and the session stored),
+or `MFARequired` is true and `MFAToken` holds the token to pass to `VerifyMfa` — nothing is
+stored until `VerifyMfa` succeeds.
+
+Passwordless sign-in and password reset follow the same pattern:
+
+```go
+client.SendSignInCode(ctx, foxlogin.SendSignInCodeInput{Email: "a@b.com"})       // always "code_sent"
+result, err := client.SignInWithCode(ctx, foxlogin.SignInWithCodeInput{Email: "a@b.com", Code: "123456"})
+
+client.StartPasswordReset(ctx, foxlogin.StartPasswordResetInput{Email: "a@b.com"}) // always "code_sent"
+result, err = client.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInput{
+	Email: "a@b.com", Code: "654321", Password: "new-s3cret!",
+})
 ```
 
 `NewClient` defaults to in-memory session storage. Implement `foxlogin.SessionStorage` to

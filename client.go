@@ -317,20 +317,48 @@ type VerifySignUpInput struct {
 	Code  string
 }
 
+// SignInResult is the result of a sign-in-shaped call (SignIn, VerifySignUp, SignInWithCode,
+// ConfirmPasswordReset): either the user is signed in (User set, session stored) or the account
+// has two-factor authentication on and a second factor is required (MFARequired true, MFAToken
+// set, nothing stored). Call VerifyMfa with MFAToken to finish the sign-in.
+type SignInResult struct {
+	User        *User
+	MFARequired bool
+	MFAToken    string
+}
+
+// signInResponse mirrors the wire shape of every sign-in-shaped endpoint: either a Session, or
+// {"status": "mfa_required", "mfa_token": "..."}.
+type signInResponse struct {
+	Status   string `json:"status"`
+	MfaToken string `json:"mfa_token"`
+	User     User   `json:"user"`
+	TokenPair
+}
+
+func (c *Client) completeSignIn(ctx context.Context, path string, body map[string]any) (*SignInResult, error) {
+	var resp signInResponse
+	if err := c.post(ctx, path, body, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Status == "mfa_required" {
+		return &SignInResult{MFARequired: true, MFAToken: resp.MfaToken}, nil
+	}
+	if err := c.save(ctx, resp.User, resp.TokenPair); err != nil {
+		return nil, err
+	}
+	user := resp.User
+	return &SignInResult{User: &user}, nil
+}
+
 // VerifySignUp confirms the verification code sent by SignUp. On success it stores the new
-// session and returns the signed-in user.
-func (c *Client) VerifySignUp(ctx context.Context, in VerifySignUpInput) (*User, error) {
-	var s Session
-	if err := c.post(ctx, "/v1/client/sign_up/verify", map[string]any{
+// session and returns the signed-in user; if the account has two-factor authentication on, it
+// returns a result with MFARequired set and stores nothing.
+func (c *Client) VerifySignUp(ctx context.Context, in VerifySignUpInput) (*SignInResult, error) {
+	return c.completeSignIn(ctx, "/v1/client/sign_up/verify", map[string]any{
 		"email": in.Email,
 		"code":  in.Code,
-	}, &s); err != nil {
-		return nil, err
-	}
-	if err := c.save(ctx, s.User, s.TokenPair); err != nil {
-		return nil, err
-	}
-	return &s.User, nil
+	})
 }
 
 // SignInInput is the payload for SignIn.
@@ -339,12 +367,29 @@ type SignInInput struct {
 	Password string
 }
 
-// SignIn authenticates a user, stores the session and returns the signed-in user.
-func (c *Client) SignIn(ctx context.Context, in SignInInput) (*User, error) {
-	var s Session
-	if err := c.post(ctx, "/v1/client/sign_in", map[string]any{
+// SignIn authenticates a user, stores the session and returns the signed-in user; if the
+// account has two-factor authentication on, it returns a result with MFARequired set and stores
+// nothing — call VerifyMfa to finish signing in.
+func (c *Client) SignIn(ctx context.Context, in SignInInput) (*SignInResult, error) {
+	return c.completeSignIn(ctx, "/v1/client/sign_in", map[string]any{
 		"email":    in.Email,
 		"password": in.Password,
+	})
+}
+
+// VerifyMfaInput is the payload for VerifyMfa.
+type VerifyMfaInput struct {
+	MFAToken string
+	Code     string // a 6-digit TOTP code or a recovery code
+}
+
+// VerifyMfa finishes a sign-in that returned MFARequired, posting the TOTP (or recovery) code
+// along with the MFA token. On success it stores the session and returns the signed-in user.
+func (c *Client) VerifyMfa(ctx context.Context, in VerifyMfaInput) (*User, error) {
+	var s Session
+	if err := c.post(ctx, "/v1/client/sign_in/mfa", map[string]any{
+		"mfa_token": in.MFAToken,
+		"code":      in.Code,
 	}, &s); err != nil {
 		return nil, err
 	}
@@ -352,6 +397,67 @@ func (c *Client) SignIn(ctx context.Context, in SignInInput) (*User, error) {
 		return nil, err
 	}
 	return &s.User, nil
+}
+
+// SendSignInCodeInput is the payload for SendSignInCode.
+type SendSignInCodeInput struct {
+	Email string
+}
+
+// SendSignInCode emails a one-time sign-in code. It always resolves to
+// {Status: "code_sent"}.
+func (c *Client) SendSignInCode(ctx context.Context, in SendSignInCodeInput) (*SignUpResult, error) {
+	var out SignUpResult
+	if err := c.post(ctx, "/v1/client/sign_in/email_code", map[string]any{"email": in.Email}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SignInWithCodeInput is the payload for SignInWithCode.
+type SignInWithCodeInput struct {
+	Email string
+	Code  string
+}
+
+// SignInWithCode signs in with the code emailed by SendSignInCode (passwordless).
+func (c *Client) SignInWithCode(ctx context.Context, in SignInWithCodeInput) (*SignInResult, error) {
+	return c.completeSignIn(ctx, "/v1/client/sign_in/email_code/verify", map[string]any{
+		"email": in.Email,
+		"code":  in.Code,
+	})
+}
+
+// StartPasswordResetInput is the payload for StartPasswordReset.
+type StartPasswordResetInput struct {
+	Email string
+}
+
+// StartPasswordReset emails a password reset code. It always resolves to
+// {Status: "code_sent"}.
+func (c *Client) StartPasswordReset(ctx context.Context, in StartPasswordResetInput) (*SignUpResult, error) {
+	var out SignUpResult
+	if err := c.post(ctx, "/v1/client/password_reset", map[string]any{"email": in.Email}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ConfirmPasswordResetInput is the payload for ConfirmPasswordReset.
+type ConfirmPasswordResetInput struct {
+	Email    string
+	Code     string
+	Password string
+}
+
+// ConfirmPasswordReset sets the new password with the code emailed by StartPasswordReset, ends
+// all other sessions and signs in.
+func (c *Client) ConfirmPasswordReset(ctx context.Context, in ConfirmPasswordResetInput) (*SignInResult, error) {
+	return c.completeSignIn(ctx, "/v1/client/password_reset/confirm", map[string]any{
+		"email":    in.Email,
+		"code":     in.Code,
+		"password": in.Password,
+	})
 }
 
 // GetToken returns a valid access token, refreshing first when the stored one expires within

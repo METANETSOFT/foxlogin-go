@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0] - 2026-12-02
+
+### Changed
+
+- **Breaking:** `SignIn`, `VerifySignUp`, `SignInWithCode` and `ConfirmPasswordReset` now
+  return `(*SignInResult, error)` instead of `(*User, error)`. `SignInResult.User` is set and
+  the session stored on success; `SignInResult.MFARequired` is true (nothing stored) when the
+  account has two-factor authentication on, with `SignInResult.MFAToken` to pass to `VerifyMfa`.
+
+### Added
+
+- `VerifyMfa` — finishes a sign-in that returned `MFARequired` (`POST /v1/client/sign_in/mfa`),
+  stores the session and returns the signed-in `*User`.
+- Passwordless sign-in: `SendSignInCode`, `SignInWithCode`.
+- Password reset: `StartPasswordReset`, `ConfirmPasswordReset`.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

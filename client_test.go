@@ -91,12 +91,15 @@ func TestSignInStoresSessionAndSendsHeader(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	user, err := c.SignIn(ctx, foxlogin.SignInInput{Email: "a@b.com", Password: "pw"})
+	result, err := c.SignIn(ctx, foxlogin.SignInInput{Email: "a@b.com", Password: "pw"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user.ID != "usr_eu_1" {
-		t.Fatalf("user.ID = %q", user.ID)
+	if result.MFARequired {
+		t.Fatal("did not expect MFA")
+	}
+	if result.User.ID != "usr_eu_1" {
+		t.Fatalf("user.ID = %q", result.User.ID)
 	}
 	if gotHeader != "pk_live_eu_x" {
 		t.Fatalf("X-Fox-Publishable-Key = %q", gotHeader)
@@ -245,5 +248,133 @@ func TestErrorsCarryCodeStatusAndRetryAfter(t *testing.T) {
 	}
 	if !fe.Retryable {
 		t.Fatal("expected retryable")
+	}
+}
+
+func TestPasswordlessAndResetCallsHitTheRightPathsAndStoreTheSession(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/v1/client/sign_in/email_code":
+			writeJSON(w, 202, map[string]any{"status": "code_sent"})
+		case "/v1/client/sign_in/email_code/verify":
+			writeJSON(w, 200, map[string]any{
+				"user": testUser(), "session_id": "ses_1", "access_token": "at7", "refresh_token": "rt7",
+				"token_type": "Bearer", "expires_in": 600,
+			})
+		case "/v1/client/password_reset":
+			writeJSON(w, 202, map[string]any{"status": "code_sent"})
+		case "/v1/client/password_reset/confirm":
+			writeJSON(w, 200, map[string]any{
+				"user": testUser(), "session_id": "ses_1", "access_token": "at8", "refresh_token": "rt8",
+				"token_type": "Bearer", "expires_in": 600,
+			})
+		default:
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"code": "not_found", "message": "nope"}})
+		}
+	}))
+	defer srv.Close()
+
+	c, err := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_tr_x", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	sent, err := c.SendSignInCode(ctx, foxlogin.SendSignInCodeInput{Email: "a@b.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Status != "code_sent" {
+		t.Fatalf("status = %q", sent.Status)
+	}
+
+	if _, err := c.SignInWithCode(ctx, foxlogin.SignInWithCodeInput{Email: "a@b.com", Code: "123456"}); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := c.GetToken(ctx); err != nil || token != "at7" {
+		t.Fatalf("token = %q, err = %v", token, err)
+	}
+
+	reset, err := c.StartPasswordReset(ctx, foxlogin.StartPasswordResetInput{Email: "a@b.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset.Status != "code_sent" {
+		t.Fatalf("status = %q", reset.Status)
+	}
+
+	if _, err := c.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInput{Email: "a@b.com", Code: "654321", Password: "new-password"}); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := c.GetToken(ctx); err != nil || token != "at8" {
+		t.Fatalf("token = %q, err = %v", token, err)
+	}
+
+	want := []string{
+		"/v1/client/sign_in/email_code",
+		"/v1/client/sign_in/email_code/verify",
+		"/v1/client/password_reset",
+		"/v1/client/password_reset/confirm",
+	}
+	if len(paths) != len(want) {
+		t.Fatalf("paths = %v", paths)
+	}
+	for i := range want {
+		if paths[i] != want[i] {
+			t.Fatalf("paths = %v", paths)
+		}
+	}
+}
+
+func TestMfaRequiredIsReturnedNothingStoredAndVerifyMfaFinishesSignIn(t *testing.T) {
+	var lastMfaBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/client/sign_in":
+			writeJSON(w, 200, map[string]any{"status": "mfa_required", "mfa_token": "mfa_abc"})
+		case "/v1/client/sign_in/mfa":
+			_ = json.NewDecoder(r.Body).Decode(&lastMfaBody)
+			if lastMfaBody["mfa_token"] == "mfa_abc" && lastMfaBody["code"] == "123456" {
+				writeJSON(w, 200, map[string]any{
+					"user": testUser(), "session_id": "ses_1", "access_token": "at9", "refresh_token": "rt9",
+					"token_type": "Bearer", "expires_in": 600,
+				})
+			} else {
+				writeJSON(w, 200, map[string]any{})
+			}
+		default:
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"code": "not_found", "message": "nope"}})
+		}
+	}))
+	defer srv.Close()
+
+	c, err := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	result, err := c.SignIn(ctx, foxlogin.SignInInput{Email: "a@b.com", Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.MFARequired || result.MFAToken != "mfa_abc" {
+		t.Fatalf("result = %+v", result)
+	}
+	if c.State().SignedIn {
+		t.Fatal("expected signed out")
+	}
+
+	user, err := c.VerifyMfa(ctx, foxlogin.VerifyMfaInput{MFAToken: result.MFAToken, Code: "123456"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.ID != "usr_eu_1" {
+		t.Fatalf("user.ID = %q", user.ID)
+	}
+	if token, err := c.GetToken(ctx); err != nil || token != "at9" {
+		t.Fatalf("token = %q, err = %v", token, err)
 	}
 }
