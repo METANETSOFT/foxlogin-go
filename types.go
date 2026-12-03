@@ -69,4 +69,15 @@ type AppConfig struct {
 		Custom []CustomField        `json:"custom"`
 	} `json:"user_fields"`
 	CountryRestriction CountryRestriction `json:"country_restriction"`
+	// Regions says where users are stored: the host of each region and the country -> region
+	// map. Nil on older servers.
+	Regions *AppRegions `json:"regions,omitempty"`
+}
+
+// AppRegions is where an application's users are stored. Each user lives in the region of
+// their country (Countries, else Default).
+type AppRegions struct {
+	Hosts     map[string]string `json:"hosts"`     // region -> host, e.g. "TR" -> "https://tr.auth.foxlogin.app"
+	Countries map[string]string `json:"countries"` // country -> region, e.g. "TR" -> "TR"
+	Default   string            `json:"default"`   // region of every other country, e.g. "EU"
 }

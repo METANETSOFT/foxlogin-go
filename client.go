@@ -79,9 +79,15 @@ type ClientOptions struct {
 	// PublishableKey is the "pk_live_<region>_..." key from the dashboard. The region is read
 	// from it; the developer never passes a region directly.
 	PublishableKey string
-	// BaseURL overrides the region host derived from PublishableKey. Used for tests and
-	// self-hosting.
+	// BaseURL overrides the entry region host derived from PublishableKey (the region of the
+	// key). Used for tests and self-hosting. Calls that do not depend on a user's region
+	// (GetAppConfig, CheckAvailability, locating an address) go there.
 	BaseURL string
+	// RegionHosts overrides the host of a region, e.g.
+	// map[string]string{"EU": "http://localhost:8081", "TR": "http://localhost:8082"}. Keys are
+	// upper-cased and trailing slashes removed. Overrides win over every host Fox Login answers
+	// with. Used for tests and self-hosting.
+	RegionHosts map[string]string
 	// Storage is where the session is persisted. Defaults to NewMemoryStorage().
 	Storage SessionStorage
 	// HTTPClient is the HTTP client used for requests. Defaults to http.DefaultClient.
@@ -89,6 +95,8 @@ type ClientOptions struct {
 }
 
 type storedSession struct {
+	// Host of the user's region: refresh, sign-out and profile calls go there.
+	Host         string    `json:"host,omitempty"`
 	User         User      `json:"user"`
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
@@ -108,6 +116,15 @@ type Client struct {
 	session  *storedSession
 	loaded   bool
 	inflight *inflightRefresh
+
+	hostOverrides map[string]string
+
+	routeMu sync.Mutex
+	config  *AppConfig
+	// emailHosts maps a lower-cased email to the host of its region (from sign-up or locate),
+	// so codes are checked where they were sent.
+	emailHosts map[string]string
+	mfaHosts   map[string]string
 
 	listenersMu sync.Mutex
 	listeners   map[int]func(AuthState)
@@ -134,6 +151,14 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 
+	overrides := map[string]string{}
+	if opts.BaseURL != "" {
+		overrides[strings.ToUpper(region)] = baseURL
+	}
+	for k, v := range opts.RegionHosts {
+		overrides[strings.ToUpper(k)] = strings.TrimRight(v, "/")
+	}
+
 	storage := opts.Storage
 	if storage == nil {
 		storage = NewMemoryStorage()
@@ -157,10 +182,15 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		httpClient: httpClient,
 		storageKey: storageKey,
 		listeners:  map[int]func(AuthState){},
+
+		hostOverrides: overrides,
+		emailHosts:    map[string]string{},
+		mfaHosts:      map[string]string{},
 	}, nil
 }
 
-// BaseURL is the region host this client talks to.
+// BaseURL is the entry region host (the region of the publishable key, or
+// ClientOptions.BaseURL). Calls for a particular user go to that user's region instead.
 func (c *Client) BaseURL() string {
 	return c.baseURL
 }
@@ -235,8 +265,17 @@ func (c *Client) ensureLoaded(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) save(ctx context.Context, user User, t TokenPair) error {
+// save stores the session. An empty host keeps the host of the current session.
+func (c *Client) save(ctx context.Context, user User, t TokenPair, host string) error {
+	if host == "" {
+		c.mu.Lock()
+		if c.session != nil {
+			host = c.session.Host
+		}
+		c.mu.Unlock()
+	}
 	s := &storedSession{
+		Host:         host,
 		User:         user,
 		AccessToken:  t.AccessToken,
 		RefreshToken: t.RefreshToken,
@@ -276,19 +315,148 @@ func (c *Client) clear(ctx context.Context) error {
 }
 
 func (c *Client) post(ctx context.Context, path string, body, out any) error {
-	return doRequest(ctx, c.httpClient, http.MethodPost, c.baseURL+path, map[string]string{
+	return c.postTo(ctx, c.baseURL, path, body, out)
+}
+
+func (c *Client) postTo(ctx context.Context, host, path string, body, out any) error {
+	return doRequest(ctx, c.httpClient, http.MethodPost, host+path, map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 	}, body, out)
 }
 
 // GetAppConfig returns the application's public configuration: name, region, which sign-in
-// methods are on, the providers and the user fields the sign-up form should show (off /
-// optional / required).
+// methods are on, the providers, the user fields the sign-up form should show (off / optional
+// / required) and the regions users are stored in. The answer is cached for the lifetime of
+// the Client; a failed fetch is not cached.
 func (c *Client) GetAppConfig(ctx context.Context) (*AppConfig, error) {
+	c.routeMu.Lock()
+	cached := c.config
+	c.routeMu.Unlock()
+	if cached != nil {
+		return cached, nil
+	}
 	var out AppConfig
 	if err := doRequest(ctx, c.httpClient, http.MethodGet, c.baseURL+"/v1/client/app", map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 	}, nil, &out); err != nil {
+		return nil, err
+	}
+	c.routeMu.Lock()
+	if c.config == nil {
+		c.config = &out
+	}
+	cached = c.config
+	c.routeMu.Unlock()
+	return cached, nil
+}
+
+// hostOf returns the host of a region: an override, the application's map, or
+// https://<region>.auth.foxlogin.app.
+func (c *Client) hostOf(ctx context.Context, region string) string {
+	r := strings.ToUpper(strings.TrimSpace(region))
+	if h, ok := c.hostOverrides[r]; ok {
+		return h
+	}
+	if cfg, err := c.GetAppConfig(ctx); err == nil && cfg.Regions != nil {
+		if h := cfg.Regions.Hosts[r]; h != "" {
+			return strings.TrimRight(h, "/")
+		}
+	}
+	return "https://" + strings.ToLower(r) + ".auth.foxlogin.app"
+}
+
+// RegionForCountry returns the region a country's users are stored in ("EU", "TR", ...), from
+// the application's map (see AppConfig.Regions). When the map is not available: TR for
+// Türkiye, EU for every other country.
+func (c *Client) RegionForCountry(ctx context.Context, country string) string {
+	cc := strings.ToUpper(strings.TrimSpace(country))
+	if cfg, err := c.GetAppConfig(ctx); err == nil && cfg.Regions != nil {
+		if r := cfg.Regions.Countries[cc]; r != "" {
+			return r
+		}
+		if cfg.Regions.Default != "" {
+			return cfg.Regions.Default
+		}
+	}
+	if cc == "TR" {
+		return "TR"
+	}
+	return "EU"
+}
+
+// hostForEmail returns the region host where this address signs in. It asks Fox Login
+// (POST /v1/client/locate) once per address and caches the answer; the host remembered from
+// SignUp wins. Fox Login answers without telling whether the address has an account. When
+// locate fails (other than rate_limited or invalid_publishable_key) it falls back to the entry
+// host without caching (older single-region servers).
+func (c *Client) hostForEmail(ctx context.Context, email string) (string, error) {
+	k := strings.ToLower(strings.TrimSpace(email))
+	c.routeMu.Lock()
+	known := c.emailHosts[k]
+	c.routeMu.Unlock()
+	if known != "" {
+		return known, nil
+	}
+	var r struct {
+		Region string `json:"region"`
+		Host   string `json:"host"`
+	}
+	if err := c.post(ctx, "/v1/client/locate", map[string]any{"email": email}, &r); err != nil {
+		var fe *Error
+		if errors.As(err, &fe) && (fe.Code == "rate_limited" || fe.Code == "invalid_publishable_key") {
+			return "", err
+		}
+		return c.baseURL, nil
+	}
+	host, ok := c.hostOverrides[strings.ToUpper(r.Region)]
+	if !ok {
+		host = strings.TrimRight(r.Host, "/")
+	}
+	if host == "" {
+		return c.baseURL, nil
+	}
+	c.routeMu.Lock()
+	c.emailHosts[k] = host
+	c.routeMu.Unlock()
+	return host, nil
+}
+
+// sessionHost returns the host of the signed-in user's region (the entry host when signed out).
+func (c *Client) sessionHost(ctx context.Context) string {
+	c.mu.Lock()
+	s := c.session
+	c.mu.Unlock()
+	if s == nil {
+		return c.baseURL
+	}
+	if s.Host != "" {
+		return s.Host
+	}
+	return c.hostOf(ctx, s.User.Region)
+}
+
+// CheckAvailabilityInput is the payload for CheckAvailability.
+type CheckAvailabilityInput struct {
+	// Field is "username" or "phone". Email addresses can't be checked.
+	Field string
+	Value string
+}
+
+// Availability is the result of CheckAvailability.
+type Availability struct {
+	Field string `json:"field"`
+	// Value is the normalised value (e.g. the phone number in E.164 form).
+	Value     string `json:"value"`
+	Available bool   `json:"available"`
+}
+
+// CheckAvailability reports whether a username or phone number is valid and still free in the
+// application (across all regions). Use it while the user types in a sign-up or profile form.
+// Email addresses can't be checked (that would reveal which addresses have accounts); a
+// malformed value or another field answers invalid_field (400).
+func (c *Client) CheckAvailability(ctx context.Context, in CheckAvailabilityInput) (*Availability, error) {
+	var out Availability
+	if err := c.post(ctx, "/v1/client/check", map[string]any{"field": in.Field, "value": in.Value}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -325,8 +493,22 @@ func (c *Client) GoogleSignInURL(in GoogleSignInURLInput) string {
 // with the same result as SignIn (signed in, or MFARequired). When the return carries
 // fox_status=country_required and fox_ticket instead, ask the user's country and call
 // CompleteGoogleSignUp; fox_error means the sign-in did not finish.
+//
+// The code is exchanged at the entry host. Prefer ExchangeGoogleCodeInRegion with the
+// fox_region query parameter: the code is issued by the user's region.
 func (c *Client) ExchangeGoogleCode(ctx context.Context, code string) (*SignInResult, error) {
-	return c.completeSignIn(ctx, "/v1/client/oauth/token", map[string]any{"code": code})
+	return c.ExchangeGoogleCodeInRegion(ctx, code, "")
+}
+
+// ExchangeGoogleCodeInRegion is ExchangeGoogleCode at the region that issued the code: pass
+// the fox_region query parameter of the redirect URI ("eu", "tr"). An empty region uses the
+// entry host.
+func (c *Client) ExchangeGoogleCodeInRegion(ctx context.Context, code, region string) (*SignInResult, error) {
+	host := c.baseURL
+	if region != "" {
+		host = c.hostOf(ctx, region)
+	}
+	return c.completeSignIn(ctx, host, "/v1/client/oauth/token", map[string]any{"code": code})
 }
 
 // CompleteGoogleSignUpInput is the payload for CompleteGoogleSignUp.
@@ -337,7 +519,7 @@ type CompleteGoogleSignUpInput struct {
 
 // CompleteGoogleSignUp creates a new Google user's account in the chosen country and signs in.
 func (c *Client) CompleteGoogleSignUp(ctx context.Context, in CompleteGoogleSignUpInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, "/v1/client/oauth/complete", map[string]any{
+	return c.completeSignIn(ctx, c.baseURL, "/v1/client/oauth/complete", map[string]any{
 		"ticket":  in.Ticket,
 		"country": in.Country,
 	})
@@ -362,7 +544,21 @@ type SignUpResult struct {
 // SignUp registers a new user. It always resolves to {Status: "verification_sent"}, including
 // when the email address already has an account, so sign-up cannot be used to enumerate
 // accounts.
+//
+// The user is stored in the region of Country (see RegionForCountry), so the request goes to
+// that region's host; if the server answers 409 wrong_region it is retried once at the host it
+// names. Before anything is sent, a malformed Email returns an *Error with code invalid_email
+// (Status 0, Details["field"] = "email") and a non-empty Profile["phone"] string that is not
+// an international number returns code invalid_field (Status 0, Details["field"] = "phone").
 func (c *Client) SignUp(ctx context.Context, in SignUpInput) (*SignUpResult, error) {
+	if !IsValidEmail(in.Email) {
+		return nil, &Error{Status: 0, Code: "invalid_email", Message: "Enter a valid email address.", Details: map[string]any{"field": "email"}}
+	}
+	if phone, ok := in.Profile["phone"].(string); ok && strings.TrimSpace(phone) != "" {
+		if _, valid := NormalizePhone(phone); !valid {
+			return nil, &Error{Status: 0, Code: "invalid_field", Message: "phone: an international number such as +905321234567.", Details: map[string]any{"field": "phone"}}
+		}
+	}
 	var out SignUpResult
 	body := map[string]any{
 		"email":    in.Email,
@@ -373,10 +569,27 @@ func (c *Client) SignUp(ctx context.Context, in SignUpInput) (*SignUpResult, err
 	if in.Profile != nil {
 		body["profile"] = in.Profile
 	}
-	err := c.post(ctx, "/v1/client/sign_up", body, &out)
+	host := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
+	err := c.postTo(ctx, host, "/v1/client/sign_up", body, &out)
 	if err != nil {
-		return nil, err
+		var fe *Error
+		wrongHost, _ := detailString(err, "host")
+		if !errors.As(err, &fe) || fe.Code != "wrong_region" || wrongHost == "" {
+			return nil, err
+		}
+		region, _ := detailString(err, "region")
+		if h, ok := c.hostOverrides[strings.ToUpper(region)]; ok {
+			host = h
+		} else {
+			host = strings.TrimRight(wrongHost, "/")
+		}
+		if err := c.postTo(ctx, host, "/v1/client/sign_up", body, &out); err != nil {
+			return nil, err
+		}
 	}
+	c.routeMu.Lock()
+	c.emailHosts[strings.ToLower(strings.TrimSpace(in.Email))] = host
+	c.routeMu.Unlock()
 	return &out, nil
 }
 
@@ -405,15 +618,32 @@ type signInResponse struct {
 	TokenPair
 }
 
-func (c *Client) completeSignIn(ctx context.Context, path string, body map[string]any) (*SignInResult, error) {
+func detailString(err error, key string) (string, bool) {
+	var fe *Error
+	if !errors.As(err, &fe) {
+		return "", false
+	}
+	v, ok := fe.Details[key].(string)
+	return v, ok
+}
+
+func (c *Client) completeSignIn(ctx context.Context, host, path string, body map[string]any) (*SignInResult, error) {
 	var resp signInResponse
-	if err := c.post(ctx, path, body, &resp); err != nil {
+	if err := c.postTo(ctx, host, path, body, &resp); err != nil {
 		return nil, err
 	}
 	if resp.Status == "mfa_required" {
+		c.routeMu.Lock()
+		c.mfaHosts[resp.MfaToken] = host
+		c.routeMu.Unlock()
 		return &SignInResult{MFARequired: true, MFAToken: resp.MfaToken}, nil
 	}
-	if err := c.save(ctx, resp.User, resp.TokenPair); err != nil {
+	// The session belongs to the user's region (a Google sign-up may be created elsewhere).
+	sessionHost := host
+	if resp.User.Region != "" {
+		sessionHost = c.hostOf(ctx, resp.User.Region)
+	}
+	if err := c.save(ctx, resp.User, resp.TokenPair, sessionHost); err != nil {
 		return nil, err
 	}
 	user := resp.User
@@ -424,7 +654,11 @@ func (c *Client) completeSignIn(ctx context.Context, path string, body map[strin
 // session and returns the signed-in user; if the account has two-factor authentication on, it
 // returns a result with MFARequired set and stores nothing.
 func (c *Client) VerifySignUp(ctx context.Context, in VerifySignUpInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, "/v1/client/sign_up/verify", map[string]any{
+	host, err := c.hostForEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	return c.completeSignIn(ctx, host, "/v1/client/sign_up/verify", map[string]any{
 		"email": in.Email,
 		"code":  in.Code,
 	})
@@ -440,7 +674,11 @@ type SignInInput struct {
 // account has two-factor authentication on, it returns a result with MFARequired set and stores
 // nothing — call VerifyMfa to finish signing in.
 func (c *Client) SignIn(ctx context.Context, in SignInInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, "/v1/client/sign_in", map[string]any{
+	host, err := c.hostForEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	return c.completeSignIn(ctx, host, "/v1/client/sign_in", map[string]any{
 		"email":    in.Email,
 		"password": in.Password,
 	})
@@ -455,14 +693,23 @@ type VerifyMfaInput struct {
 // VerifyMfa finishes a sign-in that returned MFARequired, posting the TOTP (or recovery) code
 // along with the MFA token. On success it stores the session and returns the signed-in user.
 func (c *Client) VerifyMfa(ctx context.Context, in VerifyMfaInput) (*User, error) {
+	c.routeMu.Lock()
+	host := c.mfaHosts[in.MFAToken]
+	c.routeMu.Unlock()
+	if host == "" {
+		host = c.baseURL
+	}
 	var s Session
-	if err := c.post(ctx, "/v1/client/sign_in/mfa", map[string]any{
+	if err := c.postTo(ctx, host, "/v1/client/sign_in/mfa", map[string]any{
 		"mfa_token": in.MFAToken,
 		"code":      in.Code,
 	}, &s); err != nil {
 		return nil, err
 	}
-	if err := c.save(ctx, s.User, s.TokenPair); err != nil {
+	c.routeMu.Lock()
+	delete(c.mfaHosts, in.MFAToken)
+	c.routeMu.Unlock()
+	if err := c.save(ctx, s.User, s.TokenPair, host); err != nil {
 		return nil, err
 	}
 	return &s.User, nil
@@ -477,7 +724,11 @@ type SendSignInCodeInput struct {
 // {Status: "code_sent"}.
 func (c *Client) SendSignInCode(ctx context.Context, in SendSignInCodeInput) (*SignUpResult, error) {
 	var out SignUpResult
-	if err := c.post(ctx, "/v1/client/sign_in/email_code", map[string]any{"email": in.Email}, &out); err != nil {
+	host, err := c.hostForEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.postTo(ctx, host, "/v1/client/sign_in/email_code", map[string]any{"email": in.Email}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -491,7 +742,11 @@ type SignInWithCodeInput struct {
 
 // SignInWithCode signs in with the code emailed by SendSignInCode (passwordless).
 func (c *Client) SignInWithCode(ctx context.Context, in SignInWithCodeInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, "/v1/client/sign_in/email_code/verify", map[string]any{
+	host, err := c.hostForEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	return c.completeSignIn(ctx, host, "/v1/client/sign_in/email_code/verify", map[string]any{
 		"email": in.Email,
 		"code":  in.Code,
 	})
@@ -506,7 +761,11 @@ type StartPasswordResetInput struct {
 // {Status: "code_sent"}.
 func (c *Client) StartPasswordReset(ctx context.Context, in StartPasswordResetInput) (*SignUpResult, error) {
 	var out SignUpResult
-	if err := c.post(ctx, "/v1/client/password_reset", map[string]any{"email": in.Email}, &out); err != nil {
+	host, err := c.hostForEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.postTo(ctx, host, "/v1/client/password_reset", map[string]any{"email": in.Email}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -522,7 +781,11 @@ type ConfirmPasswordResetInput struct {
 // ConfirmPasswordReset sets the new password with the code emailed by StartPasswordReset, ends
 // all other sessions and signs in.
 func (c *Client) ConfirmPasswordReset(ctx context.Context, in ConfirmPasswordResetInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, "/v1/client/password_reset/confirm", map[string]any{
+	host, err := c.hostForEmail(ctx, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	return c.completeSignIn(ctx, host, "/v1/client/password_reset/confirm", map[string]any{
 		"email":    in.Email,
 		"code":     in.Code,
 		"password": in.Password,
@@ -588,7 +851,7 @@ func (c *Client) doRefresh(ctx context.Context) (string, error) {
 	}
 
 	var t TokenPair
-	err := c.post(ctx, "/v1/client/token", map[string]any{"refresh_token": s.RefreshToken}, &t)
+	err := c.postTo(ctx, c.sessionHost(ctx), "/v1/client/token", map[string]any{"refresh_token": s.RefreshToken}, &t)
 	if err != nil {
 		var fe *Error
 		if errors.As(err, &fe) && fe.Status == 401 {
@@ -600,7 +863,7 @@ func (c *Client) doRefresh(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	if err := c.save(ctx, s.User, t); err != nil {
+	if err := c.save(ctx, s.User, t, ""); err != nil {
 		return "", err
 	}
 	return t.AccessToken, nil
@@ -615,13 +878,87 @@ func (c *Client) SignOut(ctx context.Context) error {
 	c.mu.Lock()
 	s := c.session
 	c.mu.Unlock()
+	host := c.sessionHost(ctx)
 
 	if err := c.clear(ctx); err != nil {
 		return err
 	}
 	if s != nil {
-		_ = c.post(ctx, "/v1/client/sign_out", map[string]any{"refresh_token": s.RefreshToken}, nil)
+		_ = c.postTo(ctx, host, "/v1/client/sign_out", map[string]any{"refresh_token": s.RefreshToken}, nil)
 	}
+	return nil
+}
+
+// GetProfile returns the signed-in user, fresh from the server, with their profile, and
+// updates the stored user. It returns an *Error with code signed_out (Status 401) when no one
+// is signed in.
+func (c *Client) GetProfile(ctx context.Context) (*User, error) {
+	return c.profileRequest(ctx, http.MethodGet, nil)
+}
+
+// UpdateProfileInput is the payload for UpdateProfile. Leave a field nil to keep it.
+type UpdateProfileInput struct {
+	// Name is the new display name; a pointer to "" removes it.
+	Name *string
+	// Profile holds new values of the application's user fields marked "user can edit". A nil
+	// or "" value removes the value unless the field is required.
+	Profile map[string]any
+}
+
+// UpdateProfile lets the signed-in user change their own details: Name and the application's
+// user fields marked "user can edit". It returns the updated user and updates the stored user
+// (listeners registered with OnChange are notified). Errors: signed_out (401) when no one is
+// signed in; field_not_editable, missing_field, invalid_field (400) and field_taken (409) with
+// Details["field"] naming the field.
+func (c *Client) UpdateProfile(ctx context.Context, in UpdateProfileInput) (*User, error) {
+	body := map[string]any{}
+	if in.Name != nil {
+		body["name"] = nullableString(*in.Name)
+	}
+	if in.Profile != nil {
+		body["profile"] = in.Profile
+	}
+	return c.profileRequest(ctx, http.MethodPatch, body)
+}
+
+func (c *Client) profileRequest(ctx context.Context, method string, body any) (*User, error) {
+	token, err := c.GetToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
+	}
+	var u User
+	if err := doRequest(ctx, c.httpClient, method, c.sessionHost(ctx)+"/v1/client/profile", map[string]string{
+		"Authorization": "Bearer " + token,
+	}, body, &u); err != nil {
+		return nil, err
+	}
+	if err := c.updateStoredUser(ctx, u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (c *Client) updateStoredUser(ctx context.Context, u User) error {
+	c.mu.Lock()
+	if c.session == nil {
+		c.mu.Unlock()
+		return nil
+	}
+	next := *c.session
+	next.User = u
+	c.session = &next
+	c.mu.Unlock()
+	raw, err := json.Marshal(&next)
+	if err != nil {
+		return &Error{Status: 0, Code: "storage_error", Message: fmt.Sprintf("could not encode session: %v", err)}
+	}
+	if err := c.storage.Set(ctx, c.storageKey, string(raw)); err != nil {
+		return &Error{Status: 0, Code: "storage_error", Message: fmt.Sprintf("could not write session storage: %v", err)}
+	}
+	c.emit(AuthState{SignedIn: true, User: &u})
 	return nil
 }
 

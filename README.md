@@ -68,6 +68,47 @@ result, err = client.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInpu
 })
 ```
 
+### Where users are stored
+
+You never pick a region. Each user is stored in the region of the country they choose at
+sign-up (Türkiye → TR, every other country → EU), and the client sends every call to the right
+place: sign-up to the country's region, sign-in and codes to the region that has the address,
+session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same for
+every user. `client.RegionForCountry(ctx, "TR")` tells you the region; for tests or
+self-hosting, `ClientOptions.RegionHosts` overrides the host of a region
+(`map[string]string{"EU": "http://localhost:8081", "TR": "http://localhost:8082"}`).
+
+### Check input before sending
+
+```go
+foxlogin.IsValidEmail("ayse@anka.com.tr")    // true
+foxlogin.NormalizePhone("+90 532 123 45 67") // "+905321234567", true (the country code is required)
+foxlogin.IsValidPhone("0532 123 45 67")      // false
+foxlogin.IsValidUsername("ece_k")            // true
+
+a, err := client.CheckAvailability(ctx, foxlogin.CheckAvailabilityInput{Field: "username", Value: "ece"})
+// a.Available, a.Value (normalised)
+```
+
+`CheckAvailability` works for usernames and phone numbers (unique in the application across all
+regions). Email addresses are never checked this way, so nobody can find out which addresses
+have accounts. `SignUp` rejects a malformed email (`invalid_email`) or phone (`invalid_field`)
+before sending anything.
+
+### Users edit their profile
+
+```go
+me, err := client.GetProfile(ctx)
+name := "Ece"
+me, err = client.UpdateProfile(ctx, foxlogin.UpdateProfileInput{
+	Name:    &name,
+	Profile: map[string]any{"username": "ece"}, // only "user can edit" fields
+})
+```
+
+Errors: `signed_out` (401), `field_not_editable` / `missing_field` / `invalid_field` (400),
+`field_taken` (409); `Details["field"]` names the field.
+
 `NewClient` defaults to in-memory session storage. Implement `foxlogin.SessionStorage` to
 persist the session (Keychain, Android Keystore, an encrypted file, ...), and pass it as
 `ClientOptions.Storage`.
@@ -86,7 +127,8 @@ http.Redirect(w, r, fox.GoogleSignInURL(foxlogin.GoogleSignInURLInput{
 q := r.URL.Query()
 switch {
 case q.Get("fox_code") != "":
-	res, err := fox.ExchangeGoogleCode(ctx, q.Get("fox_code")) // signed in, or res.MFARequired
+	// the code is exchanged at the user's region (fox_region); signed in, or res.MFARequired
+	res, err := fox.ExchangeGoogleCodeInRegion(ctx, q.Get("fox_code"), q.Get("fox_region"))
 case q.Get("fox_status") == "country_required":
 	res, err := fox.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{
 		Ticket: q.Get("fox_ticket"), Country: "TR", // ask the user

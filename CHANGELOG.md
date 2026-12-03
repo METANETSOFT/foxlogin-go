@@ -2,6 +2,37 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.0] - 2026-12-04
+
+This SDK skipped 0.5.0; the profile calls the JavaScript SDK added in 0.5.0 are part of this
+release.
+
+### Added
+
+- Multi-region: users are stored in their country's region. `SignUp` sends to the region of
+  `Country` (retried once at the host a `409 wrong_region` names); `SignIn`, `VerifySignUp`,
+  email codes and password reset ask `POST /v1/client/locate` first (cached per address);
+  refresh, sign-out and profile calls go to the session's region (stored with the session);
+  `VerifyMfa` goes to the region that asked for the second factor. New
+  `Client.RegionForCountry(ctx, country)`, `ClientOptions.RegionHosts` (overrides per region)
+  and `AppConfig.Regions`. `GetAppConfig` is cached (a failed fetch is not).
+- `Client.ExchangeGoogleCodeInRegion(ctx, code, region)` exchanges the Google `fox_code` at the
+  `fox_region` of the redirect URI.
+- Validators `IsValidEmail`, `NormalizePhone`, `IsValidPhone` (international numbers with the
+  country code) and `IsValidUsername`. `SignUp` rejects a malformed email (`invalid_email`) or
+  `Profile["phone"]` (`invalid_field`) with `Status` 0 before sending anything.
+- `Client.CheckAvailability(ctx, CheckAvailabilityInput{Field, Value})` for usernames and phone
+  numbers.
+- `Client.GetProfile(ctx)` and `Client.UpdateProfile(ctx, UpdateProfileInput{Name, Profile})`:
+  the signed-in user reads and changes their own details (only fields the application marks
+  "user can edit"); the stored user is updated and `OnChange` listeners are notified. Both
+  return `signed_out` (401) when no one is signed in.
+
+### Changed
+
+- `ClientOptions.BaseURL` now overrides the entry region (the region of the publishable key)
+  only; other regions use their own hosts unless set in `RegionHosts`.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added
