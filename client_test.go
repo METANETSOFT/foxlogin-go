@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -376,5 +378,125 @@ func TestMfaRequiredIsReturnedNothingStoredAndVerifyMfaFinishesSignIn(t *testing
 	}
 	if token, err := c.GetToken(ctx); err != nil || token != "at9" {
 		t.Fatalf("token = %q, err = %v", token, err)
+	}
+}
+
+func TestGoogleStartURLCodeExchangeCountryStepAndAppConfig(t *testing.T) {
+	var bodies []map[string]any
+	var methods, headers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		methods = append(methods, r.Method)
+		headers = append(headers, r.Header.Get("X-Fox-Publishable-Key"))
+		tokens := func(n int) map[string]any {
+			return map[string]any{"session_id": "ses_1", "access_token": fmt.Sprintf("at%d", n), "refresh_token": fmt.Sprintf("rt%d", n), "token_type": "Bearer", "expires_in": 600}
+		}
+		switch r.URL.Path {
+		case "/v1/client/oauth/token":
+			if body["code"] != "fx1" {
+				writeJSON(w, 400, map[string]any{"error": map[string]any{"code": "invalid_code", "message": "bad"}})
+				return
+			}
+			out := tokens(7)
+			out["user"] = testUser()
+			writeJSON(w, 200, out)
+		case "/v1/client/oauth/complete":
+			u := testUser()
+			u.Country = "TR"
+			u.Profile = map[string]any{"username": "ayse"}
+			out := tokens(8)
+			out["user"] = u
+			writeJSON(w, 200, out)
+		case "/v1/client/app":
+			writeJSON(w, 200, map[string]any{
+				"id": "app_1", "name": "A", "region": "EU",
+				"sign_in":             map[string]any{"password": true, "email_code": false},
+				"providers":           map[string]any{"google": map[string]any{"enabled": true}},
+				"user_fields":         map[string]any{"fields": map[string]any{"username": map[string]any{"mode": "required", "editable": true}}, "custom": []any{map[string]any{"key": "plan", "label": "Plan", "type": "select", "mode": "optional", "editable": true, "options": []string{"free", "pro"}}}},
+				"country_restriction": map[string]any{"mode": "all", "countries": []string{}},
+			})
+		default:
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"code": "not_found", "message": "nope"}})
+		}
+	}))
+	defer srv.Close()
+
+	eu, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x"})
+	raw := eu.GoogleSignInURL(foxlogin.GoogleSignInURLInput{RedirectURI: "https://a.example/cb", State: "s1", Country: "TR"})
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Scheme + "://" + u.Host + u.Path; got != "https://eu.auth.foxlogin.app/v1/oauth/google/start" {
+		t.Fatalf("start URL = %q", got)
+	}
+	q := u.Query()
+	if q.Get("publishable_key") != "pk_live_eu_x" || q.Get("redirect_uri") != "https://a.example/cb" || q.Get("state") != "s1" || q.Get("country") != "TR" {
+		t.Fatalf("query = %v", q)
+	}
+	if strings.Contains(eu.GoogleSignInURL(foxlogin.GoogleSignInURLInput{RedirectURI: "https://a.example/cb"}), "state=") {
+		t.Fatal("state should be left out when empty")
+	}
+
+	c, err := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	res, err := c.ExchangeGoogleCode(ctx, "fx1")
+	if err != nil || res.User == nil || res.MFARequired {
+		t.Fatalf("exchange = %+v, err = %v", res, err)
+	}
+	if token, _ := c.GetToken(ctx); token != "at7" {
+		t.Fatalf("token = %q", token)
+	}
+	done, err := c.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{Ticket: "fxc_1", Country: "TR"})
+	if err != nil || done.User.Country != "TR" || done.User.Profile["username"] != "ayse" {
+		t.Fatalf("complete = %+v, err = %v", done, err)
+	}
+	if bodies[1]["ticket"] != "fxc_1" || bodies[1]["country"] != "TR" {
+		t.Fatalf("complete body = %v", bodies[1])
+	}
+
+	app, err := c.GetAppConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if methods[2] != http.MethodGet || headers[2] != "pk_live_eu_x" {
+		t.Fatalf("app config request = %s %q", methods[2], headers[2])
+	}
+	if app.SignIn.EmailCode || !app.Providers.Google.Enabled || app.UserFields.Fields["username"].Mode != "required" || app.UserFields.Custom[0].Options[1] != "pro" {
+		t.Fatalf("app = %+v", app)
+	}
+}
+
+func TestSignUpSendsProfileAndFieldErrorsExposeDetails(t *testing.T) {
+	var profiles []any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		profiles = append(profiles, body["profile"])
+		if p, _ := body["profile"].(map[string]any); p != nil && p["username"] == "ayse" {
+			writeJSON(w, 202, map[string]any{"status": "verification_sent"})
+			return
+		}
+		writeJSON(w, 409, map[string]any{"error": map[string]any{"code": "field_taken", "message": "Taken", "details": map[string]any{"field": "username"}}})
+	}))
+	defer srv.Close()
+
+	c, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
+	ctx := context.Background()
+	if _, err := c.SignUp(ctx, foxlogin.SignUpInput{Email: "a@b.com", Password: "pw", Country: "TR", Profile: map[string]any{"username": "ayse", "plan": "pro"}}); err != nil {
+		t.Fatal(err)
+	}
+	if p := profiles[0].(map[string]any); p["plan"] != "pro" {
+		t.Fatalf("profile = %v", p)
+	}
+	_, err := c.SignUp(ctx, foxlogin.SignUpInput{Email: "b@b.com", Password: "pw", Country: "TR", Profile: map[string]any{"username": "taken"}})
+	var fe *foxlogin.Error
+	if !errors.As(err, &fe) || fe.Status != 409 || fe.Code != "field_taken" || fe.Details["field"] != "username" {
+		t.Fatalf("err = %#v", err)
 	}
 }

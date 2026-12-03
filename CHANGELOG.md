@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- Google sign-in: `Client.GoogleSignInURL(GoogleSignInURLInput{RedirectURI, State, Country})`,
+  `Client.ExchangeGoogleCode(ctx, code)` (the `fox_code` on the redirect URI; returns a
+  `SignInResult` like `SignIn`) and `Client.CompleteGoogleSignUp(ctx,
+  CompleteGoogleSignUpInput{Ticket, Country})` for a new user whose country is needed. Works the
+  same with Fox Login's Google app and with an application's own Google app.
+- `Client.GetAppConfig(ctx)` returns an `AppConfig` with the application's sign-in methods,
+  providers and user fields; `SignUpInput.Profile` sends the values of those fields and
+  `User.Profile` holds them.
+- New error codes `method_disabled`, `missing_field`, `invalid_field` and `field_taken` arrive
+  as `*Error`; `Details["field"]` names the field.
+
 ## [0.3.1] - 2026-12-02
 
 ### Changed

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -280,6 +281,68 @@ func (c *Client) post(ctx context.Context, path string, body, out any) error {
 	}, body, out)
 }
 
+// GetAppConfig returns the application's public configuration: name, region, which sign-in
+// methods are on, the providers and the user fields the sign-up form should show (off /
+// optional / required).
+func (c *Client) GetAppConfig(ctx context.Context) (*AppConfig, error) {
+	var out AppConfig
+	if err := doRequest(ctx, c.httpClient, http.MethodGet, c.baseURL+"/v1/client/app", map[string]string{
+		"X-Fox-Publishable-Key": c.key,
+	}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GoogleSignInURLInput is the input for GoogleSignInURL.
+type GoogleSignInURLInput struct {
+	// RedirectURI must be one of the application's redirect URLs.
+	RedirectURI string
+	// State is returned unchanged on the redirect URI. Keep it in the user's session and
+	// compare it on return. Optional.
+	State string
+	// Country (ISO 3166-1 alpha-2) is used when Google sign-in creates a new user. Optional.
+	Country string
+}
+
+// GoogleSignInURL returns the URL that starts Google sign-in; redirect the browser to it. Fox
+// Login picks the Google app itself (its own, or the application's own when set up in the
+// dashboard), so the URL is the same in both modes.
+func (c *Client) GoogleSignInURL(in GoogleSignInURLInput) string {
+	q := url.Values{}
+	q.Set("publishable_key", c.key)
+	q.Set("redirect_uri", in.RedirectURI)
+	if in.State != "" {
+		q.Set("state", in.State)
+	}
+	if in.Country != "" {
+		q.Set("country", in.Country)
+	}
+	return c.baseURL + "/v1/oauth/google/start?" + q.Encode()
+}
+
+// ExchangeGoogleCode exchanges the fox_code query parameter on the redirect URI for a session,
+// with the same result as SignIn (signed in, or MFARequired). When the return carries
+// fox_status=country_required and fox_ticket instead, ask the user's country and call
+// CompleteGoogleSignUp; fox_error means the sign-in did not finish.
+func (c *Client) ExchangeGoogleCode(ctx context.Context, code string) (*SignInResult, error) {
+	return c.completeSignIn(ctx, "/v1/client/oauth/token", map[string]any{"code": code})
+}
+
+// CompleteGoogleSignUpInput is the payload for CompleteGoogleSignUp.
+type CompleteGoogleSignUpInput struct {
+	Ticket  string // fox_ticket from the redirect URI
+	Country string // ISO 3166-1 alpha-2
+}
+
+// CompleteGoogleSignUp creates a new Google user's account in the chosen country and signs in.
+func (c *Client) CompleteGoogleSignUp(ctx context.Context, in CompleteGoogleSignUpInput) (*SignInResult, error) {
+	return c.completeSignIn(ctx, "/v1/client/oauth/complete", map[string]any{
+		"ticket":  in.Ticket,
+		"country": in.Country,
+	})
+}
+
 // SignUpInput is the payload for SignUp.
 type SignUpInput struct {
 	Email    string
@@ -287,6 +350,8 @@ type SignUpInput struct {
 	// Country is an ISO 3166-1 alpha-2 code. Required.
 	Country string
 	Name    string // optional
+	// Profile holds the values of the application's user fields (see GetAppConfig). Optional.
+	Profile map[string]any
 }
 
 // SignUpResult is the result of SignUp: always {Status: "verification_sent"}.
@@ -299,12 +364,16 @@ type SignUpResult struct {
 // accounts.
 func (c *Client) SignUp(ctx context.Context, in SignUpInput) (*SignUpResult, error) {
 	var out SignUpResult
-	err := c.post(ctx, "/v1/client/sign_up", map[string]any{
+	body := map[string]any{
 		"email":    in.Email,
 		"password": in.Password,
 		"country":  in.Country,
 		"name":     nullableString(in.Name),
-	}, &out)
+	}
+	if in.Profile != nil {
+		body["profile"] = in.Profile
+	}
+	err := c.post(ctx, "/v1/client/sign_up", body, &out)
 	if err != nil {
 		return nil, err
 	}

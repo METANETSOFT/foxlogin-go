@@ -72,6 +72,48 @@ result, err = client.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInpu
 persist the session (Keychain, Android Keystore, an encrypted file, ...), and pass it as
 `ClientOptions.Storage`.
 
+### Sign in with Google
+
+```go
+// Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
+state := randomState() // keep it in the user's session
+http.Redirect(w, r, fox.GoogleSignInURL(foxlogin.GoogleSignInURLInput{
+	RedirectURI: "https://your.app/auth/callback",
+	State:       state,
+}), http.StatusFound)
+
+// https://your.app/auth/callback — compare q.Get("state") first, then:
+q := r.URL.Query()
+switch {
+case q.Get("fox_code") != "":
+	res, err := fox.ExchangeGoogleCode(ctx, q.Get("fox_code")) // signed in, or res.MFARequired
+case q.Get("fox_status") == "country_required":
+	res, err := fox.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{
+		Ticket: q.Get("fox_ticket"), Country: "TR", // ask the user
+	})
+case q.Get("fox_error") != "":
+	// e.g. "access_denied"
+}
+```
+
+Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
+the same in both cases.
+
+### Sign-up fields
+
+```go
+app, err := fox.GetAppConfig(ctx) // sign-in methods, providers and user fields of the application
+// app.UserFields.Fields["username"].Mode == "required" -> show a required username input
+_, err = fox.SignUp(ctx, foxlogin.SignUpInput{
+	Email: email, Password: password, Country: "TR",
+	Profile: map[string]any{"username": "ayse", "plan": "pro"},
+})
+```
+
+A missing or invalid field returns an `*foxlogin.Error` with code `missing_field` /
+`invalid_field` (400) or `field_taken` (409); `Details["field"]` names the field. A sign-in
+method that is off answers `method_disabled` (403). `User.Profile` holds the field values.
+
 ## Server quick start
 
 Use the server part in your backend to verify tokens your frontend sends as
