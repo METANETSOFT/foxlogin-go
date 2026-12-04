@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.9.0] - 2026-12-04
+
+This release covers the JavaScript SDK 0.7.0, 0.8.0 and 0.9.0 (this SDK skipped 0.7.0 and
+0.8.0).
+
+### Added
+
+- Two-factor setup: `Client.SetupTotp(ctx, SetupTotpInput{MFAToken})` (secret and
+  `otpauth://` URL), `Client.EnableTotp(ctx, EnableTotpInput{Code, MFAToken})` (recovery
+  codes, empty when the application turned them off) and `Client.DisableTotp(ctx,
+  DisableTotpInput{Code})`. Without `MFAToken` they use the signed-in user's access token at
+  the session's region.
+- Sign-in can return `mfa_setup_required` (application 2FA policy "required"):
+  `SignInResult.MFASetupRequired` with `MFAToken`; `SetupTotp` and `EnableTotp` with that
+  `MFAToken` finish the sign-in (the session is stored, `TotpEnabled.User` is set).
+- `SignInResult.Status` (`signed_in`, `mfa_required`, `mfa_setup_required`).
+- Google: `Client.HandleGoogleRedirect(ctx, query, expectedState)` handles the redirect query
+  (state check, `fox_error`, code exchange at `fox_region`) and reports `country_required` or
+  `profile_required` with `Fields` and `Country` (from `fox_fields`, `fox_country`).
+  `CompleteGoogleSignUpInput` gains `Profile`; `Country` is optional when the redirect carried
+  one, and a malformed `Profile["phone"]` is rejected with `invalid_field` before sending.
+- `Client.CheckIP(ctx)`: the visitor's IP country and whether the application allows sign-up
+  and sign-in from there (`GET /v1/client/ip`). The server refuses with
+  `ip_country_not_allowed` (403).
+- SMS sign-in: `Client.SendSmsCode(ctx, SendSmsCodeInput{Phone})` and
+  `Client.SignInWithSms(ctx, SignInWithSmsInput{Phone, Code})`. The number is validated and
+  normalised first (`invalid_field`), then located (`POST /v1/client/locate {phone}`, cached)
+  so the code is sent and checked at the user's region.
+
 ## [0.6.0] - 2026-12-04
 
 This SDK skipped 0.5.0; the profile calls the JavaScript SDK added in 0.5.0 are part of this

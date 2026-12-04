@@ -51,10 +51,13 @@ if result.MFARequired {
 token, err := client.GetToken(ctx) // refreshes automatically; "" when signed out
 ```
 
-`SignIn`, `VerifySignUp`, `SignInWithCode` and `ConfirmPasswordReset` all return a
-`*foxlogin.SignInResult` with this same shape: either `User` is set (and the session stored),
-or `MFARequired` is true and `MFAToken` holds the token to pass to `VerifyMfa` — nothing is
-stored until `VerifyMfa` succeeds.
+`SignIn`, `VerifySignUp`, `SignInWithCode`, `SignInWithSms`, `ConfirmPasswordReset` and the
+Google calls all return a `*foxlogin.SignInResult` with this same shape. `Status` is
+`"signed_in"` (`User` is set and the session stored), `"mfa_required"` (`MFARequired` is true
+and `MFAToken` holds the token to pass to `VerifyMfa`) or `"mfa_setup_required"`
+(`MFASetupRequired` is true: the application requires 2FA and the user has none yet, see
+[Two-factor authentication](#two-factor-authentication)). Nothing is stored until the sign-in
+finishes.
 
 Passwordless sign-in and password reset follow the same pattern:
 
@@ -123,23 +126,77 @@ http.Redirect(w, r, fox.GoogleSignInURL(foxlogin.GoogleSignInURLInput{
 	State:       state,
 }), http.StatusFound)
 
-// https://your.app/auth/callback — compare q.Get("state") first, then:
-q := r.URL.Query()
-switch {
-case q.Get("fox_code") != "":
-	// the code is exchanged at the user's region (fox_region); signed in, or res.MFARequired
-	res, err := fox.ExchangeGoogleCodeInRegion(ctx, q.Get("fox_code"), q.Get("fox_region"))
-case q.Get("fox_status") == "country_required":
-	res, err := fox.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{
-		Ticket: q.Get("fox_ticket"), Country: "TR", // ask the user
+// https://your.app/auth/callback
+res, err := fox.HandleGoogleRedirect(ctx, r.URL.Query(), stateFromSession)
+// res == nil: not a Fox Login return. err: invalid_state, or the fox_error code ("access_denied").
+switch res.Status {
+case "signed_in", "mfa_required", "mfa_setup_required":
+	// res.SignIn; the code was exchanged at the user's region (fox_region)
+case "country_required":
+	_, err = fox.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{
+		Ticket: res.Ticket, Country: "TR", // ask the user
 	})
-case q.Get("fox_error") != "":
-	// e.g. "access_denied"
+case "profile_required":
+	// The application requires fields Google doesn't give (res.Fields, e.g. ["username"]).
+	// Ask for them (and the country when res.Country is ""); fix errors and send again.
+	_, err = fox.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{
+		Ticket: res.Ticket, Country: res.Country, Profile: map[string]any{"username": "ada"},
+	})
 }
 ```
 
+`CompleteGoogleSignUp` rejects a malformed `Profile["phone"]` (`invalid_field`) before sending.
+`ExchangeGoogleCodeInRegion(ctx, q.Get("fox_code"), q.Get("fox_region"))` remains available if
+you read the query yourself.
+
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
 the same in both cases.
+
+### Sign in with an SMS code
+
+```go
+// Dashboard › Login settings › SMS. Users need a phone number in their profile.
+_, err := fox.SendSmsCode(ctx, foxlogin.SendSmsCodeInput{Phone: "+905321234567"}) // always "code_sent"
+res, err := fox.SignInWithSms(ctx, foxlogin.SignInWithSmsInput{Phone: "+905321234567", Code: code})
+```
+
+The SMS goes out from the region of the user with that number. A number without the country
+code is rejected with `invalid_field` before anything is sent.
+
+### Only some countries (IP check)
+
+```go
+// Dashboard › Login settings › General: "Only listed countries" + IP check (sign-up, sign-in).
+ip, err := fox.CheckIP(ctx) // &{Country:"US" SignUpAllowed:false SignInAllowed:true IPCheck:true}
+if !ip.SignUpAllowed {
+	// "Sign-up is not available in your country."
+}
+// The server refuses anyway with *foxlogin.Error code "ip_country_not_allowed" (403).
+```
+
+The IP is that of the caller: call it from where the user's request arrives (or from a client
+app), not on behalf of another visitor.
+
+### Two-factor authentication
+
+```go
+// The signed-in user turns 2FA on in their settings:
+setup, err := fox.SetupTotp(ctx, foxlogin.SetupTotpInput{})                      // show setup.OtpauthURL as a QR code
+on, err := fox.EnableTotp(ctx, foxlogin.EnableTotpInput{Code: code})            // first code from the app; show on.RecoveryCodes once
+err = fox.DisableTotp(ctx, foxlogin.DisableTotpInput{Code: code})
+
+// Application policy "required" (dashboard › Login settings › 2FA): a user without 2FA sets it
+// up during sign-in, before getting a session.
+res, err := fox.SignIn(ctx, foxlogin.SignInInput{Email: email, Password: password})
+if res.MFASetupRequired {
+	setup, err := fox.SetupTotp(ctx, foxlogin.SetupTotpInput{MFAToken: res.MFAToken})
+	on, err := fox.EnableTotp(ctx, foxlogin.EnableTotpInput{Code: code, MFAToken: res.MFAToken})
+	// signed in: on.User, session stored
+}
+```
+
+`RecoveryCodes` is empty when the application turned recovery codes off. Without `MFAToken`
+these calls need a signed-in user (`signed_out`, 401, otherwise).
 
 ### Sign-up fields
 

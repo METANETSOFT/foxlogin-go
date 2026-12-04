@@ -390,7 +390,20 @@ func (c *Client) RegionForCountry(ctx context.Context, country string) string {
 // locate fails (other than rate_limited or invalid_publishable_key) it falls back to the entry
 // host without caching (older single-region servers).
 func (c *Client) hostForEmail(ctx context.Context, email string) (string, error) {
-	k := strings.ToLower(strings.TrimSpace(email))
+	return c.locate(ctx, strings.ToLower(strings.TrimSpace(email)), map[string]any{"email": email})
+}
+
+// hostForPhone returns the region host of the user with this phone number (SMS sign-in), like
+// hostForEmail: POST /v1/client/locate {"phone"} once per number, cached.
+func (c *Client) hostForPhone(ctx context.Context, phone string) (string, error) {
+	k := strings.TrimSpace(phone)
+	if n, ok := NormalizePhone(phone); ok {
+		k = n
+	}
+	return c.locate(ctx, "phone:"+k, map[string]any{"phone": phone})
+}
+
+func (c *Client) locate(ctx context.Context, k string, body map[string]any) (string, error) {
 	c.routeMu.Lock()
 	known := c.emailHosts[k]
 	c.routeMu.Unlock()
@@ -401,7 +414,7 @@ func (c *Client) hostForEmail(ctx context.Context, email string) (string, error)
 		Region string `json:"region"`
 		Host   string `json:"host"`
 	}
-	if err := c.post(ctx, "/v1/client/locate", map[string]any{"email": email}, &r); err != nil {
+	if err := c.post(ctx, "/v1/client/locate", body, &r); err != nil {
 		var fe *Error
 		if errors.As(err, &fe) && (fe.Code == "rate_limited" || fe.Code == "invalid_publishable_key") {
 			return "", err
@@ -490,9 +503,10 @@ func (c *Client) GoogleSignInURL(in GoogleSignInURLInput) string {
 }
 
 // ExchangeGoogleCode exchanges the fox_code query parameter on the redirect URI for a session,
-// with the same result as SignIn (signed in, or MFARequired). When the return carries
-// fox_status=country_required and fox_ticket instead, ask the user's country and call
-// CompleteGoogleSignUp; fox_error means the sign-in did not finish.
+// with the same result as SignIn (signed in, MFARequired or MFASetupRequired). When the return
+// carries fox_status=country_required or profile_required and fox_ticket instead, ask the user
+// and call CompleteGoogleSignUp; fox_error means the sign-in did not finish. HandleGoogleRedirect
+// does all of this from the redirect query.
 //
 // The code is exchanged at the entry host. Prefer ExchangeGoogleCodeInRegion with the
 // fox_region query parameter: the code is issued by the user's region.
@@ -511,18 +525,123 @@ func (c *Client) ExchangeGoogleCodeInRegion(ctx context.Context, code, region st
 	return c.completeSignIn(ctx, host, "/v1/client/oauth/token", map[string]any{"code": code})
 }
 
-// CompleteGoogleSignUpInput is the payload for CompleteGoogleSignUp.
-type CompleteGoogleSignUpInput struct {
-	Ticket  string // fox_ticket from the redirect URI
-	Country string // ISO 3166-1 alpha-2
+// GoogleRedirectResult is the result of HandleGoogleRedirect. Status is one of:
+//
+//   - "signed_in", "mfa_required", "mfa_setup_required": the code was exchanged; SignIn holds
+//     the result (see SignInResult).
+//   - "country_required": a new user; ask for their country, then call CompleteGoogleSignUp
+//     with Ticket.
+//   - "profile_required": a new user and the application requires fields Google does not give
+//     (Fields, e.g. ["username", "phone"]). Ask for them, and for the country when Country is
+//     empty, then call CompleteGoogleSignUp with Ticket and Profile.
+type GoogleRedirectResult struct {
+	Status string
+	SignIn *SignInResult
+	Ticket string
+	// Fields are the required fields to ask for (profile_required).
+	Fields []string
+	// Country is the country the redirect carried (fox_country), or "" when there was none.
+	Country string
 }
 
-// CompleteGoogleSignUp creates a new Google user's account in the chosen country and signs in.
+// HandleGoogleRedirect handles the query of the page Google sign-in returns to (r.URL.Query()).
+// It returns (nil, nil) when the query is not a Fox Login return (no fox_code, fox_status or
+// fox_error). When expectedState is not empty, a different state parameter fails with code
+// invalid_state (400): keep the state passed to GoogleSignInURL in the user's session and pass
+// it here. fox_error fails with an *Error carrying that code (e.g. "access_denied").
+// Otherwise the fox_code is exchanged at the region that issued it (fox_region), or the new
+// user's next step is returned (country_required, profile_required).
+func (c *Client) HandleGoogleRedirect(ctx context.Context, query url.Values, expectedState string) (*GoogleRedirectResult, error) {
+	if !query.Has("fox_code") && !query.Has("fox_status") && !query.Has("fox_error") {
+		return nil, nil
+	}
+	if expectedState != "" && query.Get("state") != expectedState {
+		return nil, &Error{Status: 400, Code: "invalid_state", Message: "The sign-in did not start in this browser. Start again."}
+	}
+	if e := query.Get("fox_error"); e != "" {
+		return nil, &Error{Status: 400, Code: e, Message: fmt.Sprintf("Google sign-in did not finish (%s).", e), Retryable: e != "access_denied"}
+	}
+	switch query.Get("fox_status") {
+	case "country_required":
+		return &GoogleRedirectResult{Status: "country_required", Ticket: query.Get("fox_ticket")}, nil
+	case "profile_required":
+		fields := []string{}
+		for _, f := range strings.Split(query.Get("fox_fields"), ",") {
+			if f != "" {
+				fields = append(fields, f)
+			}
+		}
+		return &GoogleRedirectResult{Status: "profile_required", Ticket: query.Get("fox_ticket"), Fields: fields, Country: query.Get("fox_country")}, nil
+	}
+	res, err := c.ExchangeGoogleCodeInRegion(ctx, query.Get("fox_code"), query.Get("fox_region"))
+	if err != nil {
+		return nil, err
+	}
+	return &GoogleRedirectResult{Status: res.Status, SignIn: res}, nil
+}
+
+// CompleteGoogleSignUpInput is the payload for CompleteGoogleSignUp.
+type CompleteGoogleSignUpInput struct {
+	Ticket string // fox_ticket from the redirect URI
+	// Country (ISO 3166-1 alpha-2) is needed unless the redirect carried one (fox_country).
+	Country string
+	// Profile holds the required fields from profile_required (and optional ones). Optional.
+	Profile map[string]any
+}
+
+// CompleteGoogleSignUp creates a new Google user's account and signs in. Field errors
+// (missing_field, invalid_field, field_taken) can be fixed and sent again with the same
+// ticket. A non-empty Profile["phone"] string that is not an international number returns code
+// invalid_field (Status 0, Details["field"] = "phone") before anything is sent.
 func (c *Client) CompleteGoogleSignUp(ctx context.Context, in CompleteGoogleSignUpInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, c.baseURL, "/v1/client/oauth/complete", map[string]any{
-		"ticket":  in.Ticket,
-		"country": in.Country,
-	})
+	if err := checkProfilePhone(in.Profile); err != nil {
+		return nil, err
+	}
+	body := map[string]any{"ticket": in.Ticket}
+	if in.Country != "" {
+		body["country"] = in.Country
+	}
+	if in.Profile != nil {
+		body["profile"] = in.Profile
+	}
+	return c.completeSignIn(ctx, c.baseURL, "/v1/client/oauth/complete", body)
+}
+
+func invalidPhone() *Error {
+	return &Error{Status: 0, Code: "invalid_field", Message: "phone: an international number such as +905321234567.", Details: map[string]any{"field": "phone"}}
+}
+
+func checkProfilePhone(profile map[string]any) error {
+	if phone, ok := profile["phone"].(string); ok && strings.TrimSpace(phone) != "" {
+		if _, valid := NormalizePhone(phone); !valid {
+			return invalidPhone()
+		}
+	}
+	return nil
+}
+
+// IPCheckResult is the result of CheckIP.
+type IPCheckResult struct {
+	// Country is the visitor's IP country (ISO 3166-1 alpha-2), or "" when unknown.
+	Country       string `json:"country"`
+	SignUpAllowed bool   `json:"sign_up_allowed"`
+	SignInAllowed bool   `json:"sign_in_allowed"`
+	// IPCheck reports whether the application checks the IP country.
+	IPCheck bool `json:"ip_check"`
+}
+
+// CheckIP returns the visitor's IP country and whether the application lets them sign up and
+// sign in from there (dashboard: Login settings › General › only listed countries + IP check).
+// Use it to explain before the form; the server enforces it anyway with code
+// ip_country_not_allowed (403). Called from a backend, the IP is the backend's.
+func (c *Client) CheckIP(ctx context.Context) (*IPCheckResult, error) {
+	var out IPCheckResult
+	if err := doRequest(ctx, c.httpClient, http.MethodGet, c.baseURL+"/v1/client/ip", map[string]string{
+		"X-Fox-Publishable-Key": c.key,
+	}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // SignUpInput is the payload for SignUp.
@@ -554,10 +673,8 @@ func (c *Client) SignUp(ctx context.Context, in SignUpInput) (*SignUpResult, err
 	if !IsValidEmail(in.Email) {
 		return nil, &Error{Status: 0, Code: "invalid_email", Message: "Enter a valid email address.", Details: map[string]any{"field": "email"}}
 	}
-	if phone, ok := in.Profile["phone"].(string); ok && strings.TrimSpace(phone) != "" {
-		if _, valid := NormalizePhone(phone); !valid {
-			return nil, &Error{Status: 0, Code: "invalid_field", Message: "phone: an international number such as +905321234567.", Details: map[string]any{"field": "phone"}}
-		}
+	if err := checkProfilePhone(in.Profile); err != nil {
+		return nil, err
 	}
 	var out SignUpResult
 	body := map[string]any{
@@ -600,17 +717,24 @@ type VerifySignUpInput struct {
 }
 
 // SignInResult is the result of a sign-in-shaped call (SignIn, VerifySignUp, SignInWithCode,
-// ConfirmPasswordReset): either the user is signed in (User set, session stored) or the account
-// has two-factor authentication on and a second factor is required (MFARequired true, MFAToken
-// set, nothing stored). Call VerifyMfa with MFAToken to finish the sign-in.
+// ConfirmPasswordReset, SignInWithSms, the Google calls). Status is one of:
+//
+//   - "signed_in": User is set and the session is stored.
+//   - "mfa_required": the account has two-factor authentication on (MFARequired true, MFAToken
+//     set, nothing stored). Ask for the 6-digit (or recovery) code, then call VerifyMfa.
+//   - "mfa_setup_required": the application requires 2FA and this user has none yet
+//     (MFASetupRequired true, MFAToken set, nothing stored). Show the QR code from
+//     SetupTotp(ctx, SetupTotpInput{MFAToken}), then EnableTotp with the same MFAToken signs in.
 type SignInResult struct {
-	User        *User
-	MFARequired bool
-	MFAToken    string
+	Status           string
+	User             *User
+	MFARequired      bool
+	MFASetupRequired bool
+	MFAToken         string
 }
 
 // signInResponse mirrors the wire shape of every sign-in-shaped endpoint: either a Session, or
-// {"status": "mfa_required", "mfa_token": "..."}.
+// {"status": "mfa_required" | "mfa_setup_required", "mfa_token": "..."}.
 type signInResponse struct {
 	Status   string `json:"status"`
 	MfaToken string `json:"mfa_token"`
@@ -632,11 +756,16 @@ func (c *Client) completeSignIn(ctx context.Context, host, path string, body map
 	if err := c.postTo(ctx, host, path, body, &resp); err != nil {
 		return nil, err
 	}
-	if resp.Status == "mfa_required" {
+	if resp.Status == "mfa_required" || resp.Status == "mfa_setup_required" {
 		c.routeMu.Lock()
 		c.mfaHosts[resp.MfaToken] = host
 		c.routeMu.Unlock()
-		return &SignInResult{MFARequired: true, MFAToken: resp.MfaToken}, nil
+		return &SignInResult{
+			Status:           resp.Status,
+			MFARequired:      resp.Status == "mfa_required",
+			MFASetupRequired: resp.Status == "mfa_setup_required",
+			MFAToken:         resp.MfaToken,
+		}, nil
 	}
 	// The session belongs to the user's region (a Google sign-up may be created elsewhere).
 	sessionHost := host
@@ -647,7 +776,7 @@ func (c *Client) completeSignIn(ctx context.Context, host, path string, body map
 		return nil, err
 	}
 	user := resp.User
-	return &SignInResult{User: &user}, nil
+	return &SignInResult{Status: "signed_in", User: &user}, nil
 }
 
 // VerifySignUp confirms the verification code sent by SignUp. On success it stores the new
@@ -713,6 +842,172 @@ func (c *Client) VerifyMfa(ctx context.Context, in VerifyMfaInput) (*User, error
 		return nil, err
 	}
 	return &s.User, nil
+}
+
+// SetupTotpInput is the payload for SetupTotp.
+type SetupTotpInput struct {
+	// MFAToken from a mfa_setup_required sign-in. Leave empty for the signed-in user.
+	MFAToken string
+}
+
+// TotpSetup is the result of SetupTotp.
+type TotpSetup struct {
+	Secret string `json:"secret"`
+	// OtpauthURL is an otpauth:// URL to show as a QR code.
+	OtpauthURL string `json:"otpauth_url"`
+}
+
+// SetupTotp starts two-factor setup and returns the secret and an otpauth:// URL to show as a
+// QR code. For the signed-in user (access token), or with MFAToken from mfa_setup_required
+// during a sign-in in an application that requires 2FA. Not active until EnableTotp. Signed out
+// without MFAToken it returns code signed_out (401).
+func (c *Client) SetupTotp(ctx context.Context, in SetupTotpInput) (*TotpSetup, error) {
+	var out TotpSetup
+	if err := c.mfaCall(ctx, "/v1/client/mfa/totp/setup", map[string]any{}, in.MFAToken, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// EnableTotpInput is the payload for EnableTotp.
+type EnableTotpInput struct {
+	Code string // the first code from the authenticator app
+	// MFAToken from a mfa_setup_required sign-in. Leave empty for the signed-in user.
+	MFAToken string
+}
+
+// TotpEnabled is the result of EnableTotp.
+type TotpEnabled struct {
+	// RecoveryCodes are one-time recovery codes; show them once. Empty when the application
+	// turned them off.
+	RecoveryCodes []string
+	// User is the signed-in user when EnableTotp finished a sign-in (with MFAToken), else nil.
+	User *User
+}
+
+// EnableTotp turns 2FA on with the first code from the authenticator app. With MFAToken the
+// waiting sign-in finishes too: the session is stored (like VerifyMfa) and User is set.
+func (c *Client) EnableTotp(ctx context.Context, in EnableTotpInput) (*TotpEnabled, error) {
+	var r struct {
+		RecoveryCodes []string `json:"recovery_codes"`
+		User          *User    `json:"user"`
+		TokenPair
+	}
+	if err := c.mfaCall(ctx, "/v1/client/mfa/totp/enable", map[string]any{"code": in.Code}, in.MFAToken, &r); err != nil {
+		return nil, err
+	}
+	out := &TotpEnabled{RecoveryCodes: r.RecoveryCodes}
+	if out.RecoveryCodes == nil {
+		out.RecoveryCodes = []string{}
+	}
+	if in.MFAToken != "" && r.User != nil && r.AccessToken != "" {
+		host := c.takeMfaHost(in.MFAToken)
+		if err := c.save(ctx, *r.User, r.TokenPair, host); err != nil {
+			return nil, err
+		}
+		u := *r.User
+		out.User = &u
+	}
+	return out, nil
+}
+
+// DisableTotpInput is the payload for DisableTotp.
+type DisableTotpInput struct {
+	Code string // a current TOTP code or a recovery code
+}
+
+// DisableTotp turns 2FA off for the signed-in user. It returns code signed_out (401) when no
+// one is signed in.
+func (c *Client) DisableTotp(ctx context.Context, in DisableTotpInput) error {
+	return c.mfaCall(ctx, "/v1/client/mfa/totp/disable", map[string]any{"code": in.Code}, "", nil)
+}
+
+// mfaCall is a 2FA call with the access token at the session's region or, during a sign-in,
+// with mfa_token in the body at the host that issued it.
+func (c *Client) mfaCall(ctx context.Context, path string, body map[string]any, mfaToken string, out any) error {
+	if mfaToken != "" {
+		body["mfa_token"] = mfaToken
+		c.routeMu.Lock()
+		host := c.mfaHosts[mfaToken]
+		c.routeMu.Unlock()
+		if host == "" {
+			host = c.baseURL
+		}
+		return c.postTo(ctx, host, path, body, out)
+	}
+	token, err := c.GetToken(ctx)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
+	}
+	return doRequest(ctx, c.httpClient, http.MethodPost, c.sessionHost(ctx)+path, map[string]string{
+		"X-Fox-Publishable-Key": c.key,
+		"Authorization":         "Bearer " + token,
+	}, body, out)
+}
+
+// takeMfaHost returns (and forgets) the host that issued an MFA token; the entry host when
+// unknown.
+func (c *Client) takeMfaHost(mfaToken string) string {
+	c.routeMu.Lock()
+	defer c.routeMu.Unlock()
+	host := c.mfaHosts[mfaToken]
+	delete(c.mfaHosts, mfaToken)
+	if host == "" {
+		host = c.baseURL
+	}
+	return host
+}
+
+// SendSmsCodeInput is the payload for SendSmsCode.
+type SendSmsCodeInput struct {
+	Phone string // international format, e.g. "+905321234567"
+}
+
+// SendSmsCode is SMS sign-in, step 1: it sends a 6-digit code to the user with this phone
+// number, at the region of that user (POST /v1/client/locate first, cached). It always resolves
+// to {Status: "code_sent"}, also when no account has the number. Needs SMS sign-in turned on
+// for the application. A phone number that is not an international number returns code
+// invalid_field (Status 0, Details["field"] = "phone") before anything is sent.
+func (c *Client) SendSmsCode(ctx context.Context, in SendSmsCodeInput) (*SignUpResult, error) {
+	phone, ok := NormalizePhone(in.Phone)
+	if !ok {
+		return nil, invalidPhone()
+	}
+	host, err := c.hostForPhone(ctx, phone)
+	if err != nil {
+		return nil, err
+	}
+	var out SignUpResult
+	if err := c.postTo(ctx, host, "/v1/client/sign_in/sms", map[string]any{"phone": phone}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SignInWithSmsInput is the payload for SignInWithSms.
+type SignInWithSmsInput struct {
+	Phone string
+	Code  string
+}
+
+// SignInWithSms is SMS sign-in, step 2: the code from the SMS signs the user in (or asks for
+// 2FA), at the same region as SendSmsCode.
+func (c *Client) SignInWithSms(ctx context.Context, in SignInWithSmsInput) (*SignInResult, error) {
+	phone, ok := NormalizePhone(in.Phone)
+	if !ok {
+		phone = in.Phone
+	}
+	host, err := c.hostForPhone(ctx, phone)
+	if err != nil {
+		return nil, err
+	}
+	return c.completeSignIn(ctx, host, "/v1/client/sign_in/sms/verify", map[string]any{
+		"phone": phone,
+		"code":  in.Code,
+	})
 }
 
 // SendSignInCodeInput is the payload for SendSignInCode.

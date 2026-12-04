@@ -789,3 +789,243 @@ func TestValidators(t *testing.T) {
 		t.Errorf("NormalizePhone = %q, %v", p, ok)
 	}
 }
+
+func session(n int, u foxlogin.User) map[string]any {
+	return map[string]any{"user": u, "session_id": "ses_1", "access_token": fmt.Sprintf("at%d", n), "refresh_token": fmt.Sprintf("rt%d", n), "token_type": "Bearer", "expires_in": 600}
+}
+
+func TestTwoFactorRequiredByTheApplicationSetupAndEnableFinishTheSignIn(t *testing.T) {
+	var mu sync.Mutex
+	var disableAuth, disableKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/v1/client/sign_in":
+			writeJSON(w, 200, map[string]any{"status": "mfa_setup_required", "mfa_token": "mfa_s1"})
+		case "/v1/client/mfa/totp/setup":
+			status := 401
+			if body["mfa_token"] == "mfa_s1" {
+				status = 200
+			}
+			writeJSON(w, status, map[string]any{"secret": "ABC", "otpauth_url": "otpauth://totp/x"})
+		case "/v1/client/mfa/totp/enable":
+			if body["mfa_token"] == "mfa_s1" && body["code"] == "123456" {
+				out := session(9, testUser())
+				out["recovery_codes"] = []string{}
+				writeJSON(w, 200, out)
+			} else {
+				writeJSON(w, 200, map[string]any{})
+			}
+		case "/v1/client/mfa/totp/disable":
+			mu.Lock()
+			disableAuth, disableKey = r.Header.Get("Authorization"), r.Header.Get("X-Fox-Publishable-Key")
+			mu.Unlock()
+			if body["code"] != "654321" {
+				writeJSON(w, 400, map[string]any{"error": map[string]any{"code": "invalid_code", "message": "x"}})
+				return
+			}
+			w.WriteHeader(204)
+		default:
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"code": "not_found", "message": "x"}})
+		}
+	}))
+	defer srv.Close()
+
+	c, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
+	ctx := context.Background()
+
+	var fe *foxlogin.Error
+	if _, err := c.SetupTotp(ctx, foxlogin.SetupTotpInput{}); !errors.As(err, &fe) || fe.Code != "signed_out" || fe.Status != 401 {
+		t.Fatalf("signed-out setup err = %#v", err)
+	}
+
+	r, err := c.SignIn(ctx, foxlogin.SignInInput{Email: "a@b.com", Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != "mfa_setup_required" || !r.MFASetupRequired || r.MFARequired || r.MFAToken != "mfa_s1" || r.User != nil {
+		t.Fatalf("sign-in = %+v", r)
+	}
+	if c.State().SignedIn {
+		t.Fatal("nothing should be stored before 2FA is set up")
+	}
+	setup, err := c.SetupTotp(ctx, foxlogin.SetupTotpInput{MFAToken: "mfa_s1"})
+	if err != nil || setup.Secret != "ABC" || setup.OtpauthURL != "otpauth://totp/x" {
+		t.Fatalf("setup = %+v, err = %v", setup, err)
+	}
+	done, err := c.EnableTotp(ctx, foxlogin.EnableTotpInput{Code: "123456", MFAToken: "mfa_s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.RecoveryCodes == nil || len(done.RecoveryCodes) != 0 || done.User == nil || done.User.ID != "usr_eu_1" {
+		t.Fatalf("enable = %+v", done)
+	}
+	if token, _ := c.GetToken(ctx); token != "at9" {
+		t.Fatalf("token = %q", token)
+	}
+
+	// Signed in: the same calls use the access token.
+	if err := c.DisableTotp(ctx, foxlogin.DisableTotpInput{Code: "654321"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if disableAuth != "Bearer at9" || disableKey != "pk_live_eu_x" {
+		t.Fatalf("disable headers = %q %q", disableAuth, disableKey)
+	}
+}
+
+func TestGoogleProfileRequiredCarriesTheFieldsAndCompleteSendsThem(t *testing.T) {
+	var completeBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.URL.Path != "/v1/client/oauth/complete" {
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"code": "not_found", "message": "x"}})
+			return
+		}
+		completeBody = body
+		profile, _ := body["profile"].(map[string]any)
+		if profile["username"] != "ada" {
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"code": "missing_field", "message": "x", "details": map[string]any{"field": "username"}}})
+			return
+		}
+		u := testUser()
+		u.Profile = map[string]any{"username": "ada"}
+		writeJSON(w, 200, session(5, u))
+	}))
+	defer srv.Close()
+
+	c, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
+	ctx := context.Background()
+
+	if r, err := c.HandleGoogleRedirect(ctx, url.Values{"state": {"s1"}}, "s1"); r != nil || err != nil {
+		t.Fatalf("not a Fox Login return: %+v, %v", r, err)
+	}
+	u, _ := url.Parse("https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE&state=s1")
+	var fe *foxlogin.Error
+	if _, err := c.HandleGoogleRedirect(ctx, u.Query(), "other"); !errors.As(err, &fe) || fe.Code != "invalid_state" {
+		t.Fatalf("state mismatch err = %#v", err)
+	}
+	r, err := c.HandleGoogleRedirect(ctx, u.Query(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != "profile_required" || r.Ticket != "fxc_2" || strings.Join(r.Fields, ",") != "username,phone" || r.Country != "DE" {
+		t.Fatalf("redirect = %+v", r)
+	}
+	cr, _ := c.HandleGoogleRedirect(ctx, url.Values{"fox_status": {"country_required"}, "fox_ticket": {"fxc_3"}}, "")
+	if cr.Status != "country_required" || cr.Ticket != "fxc_3" || cr.Country != "" {
+		t.Fatalf("country_required = %+v", cr)
+	}
+	if _, err := c.HandleGoogleRedirect(ctx, url.Values{"fox_error": {"access_denied"}}, ""); !errors.As(err, &fe) || fe.Code != "access_denied" || fe.Retryable {
+		t.Fatalf("fox_error err = %#v", err)
+	}
+
+	_, err = c.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{Ticket: "fxc_2", Profile: map[string]any{"username": "ada", "phone": "0532"}})
+	if !errors.As(err, &fe) || fe.Code != "invalid_field" || fe.Status != 0 || fe.Details["field"] != "phone" {
+		t.Fatalf("bad phone err = %#v", err)
+	}
+	if completeBody != nil {
+		t.Fatal("a bad phone should not be sent")
+	}
+	s, err := c.CompleteGoogleSignUp(ctx, foxlogin.CompleteGoogleSignUpInput{Ticket: "fxc_2", Profile: map[string]any{"username": "ada", "phone": "+905321112233"}})
+	if err != nil || s.Status != "signed_in" || s.User.Profile["username"] != "ada" {
+		t.Fatalf("complete = %+v, err = %v", s, err)
+	}
+	if _, has := completeBody["country"]; has || completeBody["ticket"] != "fxc_2" {
+		t.Fatalf("complete body = %v (country is optional and left out when empty)", completeBody)
+	}
+}
+
+func TestCheckIPReadsTheIPCountryDecision(t *testing.T) {
+	var method, key string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/client/ip" {
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"code": "not_found", "message": "x"}})
+			return
+		}
+		method, key = r.Method, r.Header.Get("X-Fox-Publishable-Key")
+		writeJSON(w, 200, map[string]any{"country": "US", "sign_up_allowed": false, "sign_in_allowed": true, "ip_check": true})
+	}))
+	defer srv.Close()
+
+	c, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
+	ip, err := c.CheckIP(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *ip != (foxlogin.IPCheckResult{Country: "US", SignUpAllowed: false, SignInAllowed: true, IPCheck: true}) {
+		t.Fatalf("ip = %+v", ip)
+	}
+	if method != http.MethodGet || key != "pk_live_eu_x" {
+		t.Fatalf("request = %s %q", method, key)
+	}
+}
+
+func TestSmsSignInLocatesByPhoneSendsAndVerifies(t *testing.T) {
+	rt := multiRegionTransport(map[string]string{"TR": "TR"})
+	inner := rt.handler
+	var locateBody, sendBody map[string]any
+	locates := 0
+	rt.handler = func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		switch r.URL.Path {
+		case "/v1/client/locate":
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			locates++
+			locateBody = body
+			if body["phone"] == "+905321234567" {
+				writeJSON(w, 200, map[string]any{"region": "TR", "host": "https://tr.auth.foxlogin.app"})
+			} else {
+				writeJSON(w, 200, map[string]any{"region": "EU", "host": "https://eu.auth.foxlogin.app"})
+			}
+		case "/v1/client/sign_in/sms":
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sendBody = body
+			writeJSON(w, 202, map[string]any{"status": "code_sent"})
+		case "/v1/client/sign_in/sms/verify":
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["code"] != "123456" || !strings.HasPrefix(r.Host, "tr.") {
+				writeJSON(w, 400, map[string]any{"error": map[string]any{"code": "invalid_code", "message": "x"}})
+				return
+			}
+			u := testUser()
+			u.Region = "TR"
+			writeJSON(w, 200, session(3, u))
+		default:
+			inner(w, r)
+		}
+	}
+	c, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", HTTPClient: &http.Client{Transport: rt}})
+	ctx := context.Background()
+
+	var fe *foxlogin.Error
+	if _, err := c.SendSmsCode(ctx, foxlogin.SendSmsCodeInput{Phone: "0532"}); !errors.As(err, &fe) || fe.Code != "invalid_field" || fe.Details["field"] != "phone" {
+		t.Fatalf("bad phone err = %#v", err)
+	}
+	if locates != 0 {
+		t.Fatal("a bad phone should not be sent")
+	}
+	sent, err := c.SendSmsCode(ctx, foxlogin.SendSmsCodeInput{Phone: "+90 532 123 45 67"})
+	if err != nil || sent.Status != "code_sent" {
+		t.Fatalf("send = %+v, err = %v", sent, err)
+	}
+	if locateBody["phone"] != "+905321234567" || sendBody["phone"] != "+905321234567" {
+		t.Fatalf("locate body = %v, send body = %v", locateBody, sendBody)
+	}
+	if !rt.called("eu.auth.foxlogin.app/v1/client/locate") || !rt.called("tr.auth.foxlogin.app/v1/client/sign_in/sms") {
+		t.Fatalf("calls = %v", rt.calls)
+	}
+	r, err := c.SignInWithSms(ctx, foxlogin.SignInWithSmsInput{Phone: "+905321234567", Code: "123456"})
+	if err != nil || r.Status != "signed_in" {
+		t.Fatalf("sign-in = %+v, err = %v", r, err)
+	}
+	if locates != 1 {
+		t.Fatalf("the phone's host should be cached; locates = %d", locates)
+	}
+	if token, _ := c.GetToken(ctx); token != "at3" {
+		t.Fatalf("token = %q", token)
+	}
+}
