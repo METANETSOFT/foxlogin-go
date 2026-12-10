@@ -198,6 +198,91 @@ if res.MFASetupRequired {
 `RecoveryCodes` is empty when the application turned recovery codes off. Without `MFAToken`
 these calls need a signed-in user (`signed_out`, 401, otherwise).
 
+### Sign-up in steps, reset links, magic links, more providers
+
+```go
+// Sign-up in three steps (email, code, then password and profile):
+_, err = fox.StartSignUp(ctx, foxlogin.StartSignUpInput{Email: email, Country: "TR"})
+_, err = fox.CheckSignUpCode(ctx, foxlogin.CheckSignUpCodeInput{Email: email, Code: code}) // Status "code_valid"
+res, err := fox.CompleteSignUp(ctx, foxlogin.CompleteSignUpInput{
+	Email: email, Code: code, Password: password, Profile: map[string]any{"username": "ayse"},
+})
+
+// Password reset: a code, or a link when the application uses reset links.
+reset, err := fox.StartPasswordReset(ctx, foxlogin.StartPasswordResetInput{Email: email, RedirectURL: "https://your.app/reset"})
+// reset.Status is "code_sent" or "link_sent"; the link opens your page with ?token=prt_...
+_, err = fox.CheckPasswordResetLink(ctx, token) // Status "valid"
+res, err = fox.ConfirmPasswordResetLink(ctx, foxlogin.ConfirmPasswordResetLinkInput{Token: token, Password: newPassword})
+
+// Microsoft, GitHub and Apple work like Google; HandleRedirect handles every return.
+u, err := fox.OAuthSignInURL(foxlogin.OAuthSignInURLInput{Provider: "github", RedirectURI: "https://your.app/auth/callback", State: state})
+
+// Magic link: the email's link returns to RedirectURI; HandleRedirect signs in (no state check,
+// the link may be opened in another browser).
+_, err = fox.SendMagicLink(ctx, foxlogin.SendMagicLinkInput{Email: email, RedirectURI: "https://your.app/auth/callback"})
+out, err := fox.HandleRedirect(ctx, req.URL.Query(), state)
+```
+
+### Passkeys
+
+Go has no passkey prompt, so the SDK gives you the two halves and your page runs the browser
+part (`navigator.credentials.create` / `.get` with `options.publicKey`, then
+`credential.toJSON()`), passing the credential JSON through.
+
+```go
+ch, err := fox.StartPasskeyRegistration(ctx) // the signed-in user adds a passkey
+pk, err := fox.FinishPasskeyRegistration(ctx, foxlogin.FinishPasskeyRegistrationInput{
+	PasskeyToken: ch.PasskeyToken, Credential: credentialJSON, Name: "MacBook",
+})
+list, err := fox.ListPasskeys(ctx)
+_, err = fox.RenamePasskey(ctx, pk.ID, "Work laptop")
+err = fox.DeletePasskey(ctx, pk.ID)
+
+ch, err = fox.StartPasskeySignIn(ctx) // sign-in with no email typed
+res, err = fox.FinishPasskeySignIn(ctx, foxlogin.FinishPasskeyInput{PasskeyToken: ch.PasskeyToken, Credential: credentialJSON})
+```
+
+A sign-in that needs a second factor sets `SignInResult.Factors` (`"totp"`, `"sms"`,
+`"passkey"`) when the server sends them: `StartPasskeyMfa` / `FinishPasskeyMfa` for a passkey,
+`SendMfaSmsCode(ctx, mfaToken)` then `VerifyMfa(ctx, foxlogin.VerifyMfaInput{MFAToken: t,
+Code: code, Factor: "sms"})` for SMS. The signed-in user manages SMS two-factor with
+`SetupSmsMfa`, `EnableSmsMfa`, `SendSmsMfaCode` and `RemoveSmsMfa`.
+
+### Invitations
+
+```go
+info, err := fox.LookupInvitation(ctx, token) // token from the invitation link (fit_...)
+res, err := fox.AcceptInvitation(ctx, foxlogin.AcceptInvitationInput{Token: token, Password: password, Name: "Ada"})
+```
+
+### Hosted sign-in pages
+
+Fox Login can serve the sign-in, sign-up and reset pages. Send the browser there and take the
+user back with a code (PKCE S256 and a state you compare):
+
+```go
+pkce, err := foxlogin.NewPKCE()
+// Keep pkce.CodeVerifier and state in the visitor's server-side session, then redirect to:
+u, err := fox.HostedSignInURL(foxlogin.HostedSignInURLInput{
+	RedirectURI: "https://your.app/auth/callback", State: state, CodeChallenge: pkce.CodeChallenge, Locale: "tr",
+})
+
+// https://your.app/auth/callback?code=...&state=...&fox_region=tr
+res, err := fox.HandleHostedRedirect(ctx, req.URL.Query(), foxlogin.HostedRedirectInput{
+	State: state, CodeVerifier: pkce.CodeVerifier, RedirectURI: "https://your.app/auth/callback",
+})
+// (nil, nil) when the query carries no code; "invalid_state" when the state differs; a refused
+// code is "invalid_grant" with Details["reason"]. The code is exchanged at the returned region.
+bye, err := fox.HostedSignOutURL(ctx, foxlogin.HostedSignOutURLInput{RedirectURI: "https://your.app/"}) // "" when signed out
+```
+
+### Confirm it is you (step-up)
+
+```go
+_, err := fox.StepUp(ctx, foxlogin.StepUpInput{Password: password}) // or {Code: totpOrSmsCode}
+// The stored access token is replaced with one whose auth_time is now; send the request again.
+```
+
 ### Sign-up fields
 
 ```go
@@ -230,6 +315,28 @@ if err != nil {
 	return
 }
 fmt.Println("request from user", claims.Subject, "region", claims.Region)
+```
+
+`VerifyToken` accepts tokens issued by `https://api.foxlogin.app`, caches the public keys for
+an hour and refetches them once when it sees a new key id. It picks the key by the token's
+`kid` and refuses the token unless its `alg` is the algorithm of that key: EdDSA (Ed25519), or
+ML-DSA-44 (FIPS 204, RFC 9964, JWK type `AKP`) for applications that chose it as `token_alg`.
+`none`, HS256, RS256 and everything else is refused. ML-DSA-44 is checked by
+`github.com/cloudflare/circl`. Set `VerifyOptions.Algorithm` to your application's
+`token_alg` (`foxlogin.AlgEdDSA` or `foxlogin.AlgMLDSA44`) to refuse a token signed with the
+other algorithm; once your application signs with ML-DSA-44 this keeps a token signed with the
+region's Ed25519 key from being accepted in its place. Pass `Keys:
+foxlogin.NewStaticJWKS(jwksJSON)` to verify offline against a fixed key set (useful in tests).
+
+The claims also say how the user authenticated: `AMR`, `AuthTime`, `MFA`, `MFATime` (and
+`Email`, `EmailVerified` when the application turned email claims on). Before a sensitive
+action:
+
+```go
+if err := foxlogin.RequireFreshAuth(claims, foxlogin.FreshAuthOptions{MaxAge: 5 * time.Minute, MFA: true}); err != nil {
+	// *foxlogin.Error "step_up_required" (403), Details["factor"] "password" or "mfa":
+	// the client calls StepUp and sends the request again.
+}
 ```
 
 ### net/http middleware
@@ -292,6 +399,29 @@ if err != nil {
 	log.Fatal(err)
 }
 app, err := org.Applications.Create(ctx, foxlogin.CreateApplicationInput{Name: "Anka Market", Region: "TR"})
+```
+
+More of the Management API:
+
+```go
+batch, err := admin.Users.Batch(ctx, "app_123", []string{"usr_tr_1", "usr_eu_2"}) // Data, NotFound, Partial
+keys, err := admin.Users.ListPasskeys(ctx, "app_123", userID)
+err = admin.Users.DeletePasskey(ctx, "app_123", userID, passkeyID)
+
+inv, err := admin.Invitations.Create(ctx, "app_123", foxlogin.CreateInvitationInput{
+	Email: "new@anka.com.tr", Country: "TR", RedirectURL: "https://your.app/join", InviterName: "Mehmet",
+})
+_, err = admin.Invitations.Bulk(ctx, "app_123", foxlogin.BulkInvitationsInput{Emails: emails, Country: "TR"})
+page, err := admin.Invitations.List(ctx, "app_123", foxlogin.ListInvitationsInput{Status: "pending"})
+_, err = admin.Invitations.Revoke(ctx, "app_123", inv.ID)
+_, err = admin.Invitations.Resend(ctx, "app_123", inv.ID)
+
+providers, err := admin.Providers.List(ctx, "app_123")
+on := true
+_, err = admin.Providers.Update(ctx, "app_123", "github", foxlogin.UpdateProviderInput{
+	Enabled: &on, Mode: "custom",
+	Credentials: &foxlogin.ProviderCredentials{ClientID: "...", ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET")},
+})
 ```
 
 ## Errors

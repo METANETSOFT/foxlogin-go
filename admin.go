@@ -23,6 +23,16 @@ type Application struct {
 	CountryRestriction CountryRestriction `json:"country_restriction"`
 	PublishableKey     string             `json:"publishable_key"`
 	CreatedAt          string             `json:"created_at"`
+	// TokenAlg is the signature algorithm of the application's session tokens: "EdDSA" or
+	// "ML-DSA-44". Empty on older servers.
+	TokenAlg string `json:"token_alg,omitempty"`
+	// Settings added with the 0.10 contract, as the API sends them. Nil on older servers.
+	Token         map[string]any `json:"token,omitempty"`
+	PasswordReset map[string]any `json:"password_reset,omitempty"`
+	SignUp        map[string]any `json:"sign_up,omitempty"`
+	Passkeys      map[string]any `json:"passkeys,omitempty"`
+	Hosted        map[string]any `json:"hosted,omitempty"`
+	RedirectURLs  []string       `json:"redirect_urls,omitempty"`
 }
 
 // CountryRestriction limits which countries may sign up to an application.
@@ -56,6 +66,8 @@ type AdminClient struct {
 
 	Applications ApplicationsService
 	Users        UsersService
+	Invitations  InvitationsService
+	Providers    ProvidersService
 }
 
 // NewAdminClient creates the management API client. It returns an *Error with code
@@ -87,6 +99,8 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 	c := &AdminClient{base: base, key: key, httpClient: httpClient}
 	c.Applications = ApplicationsService{c: c}
 	c.Users = UsersService{c: c}
+	c.Invitations = InvitationsService{c: c}
+	c.Providers = ProvidersService{c: c}
 	return c, nil
 }
 
@@ -187,6 +201,282 @@ func (s UsersService) Create(ctx context.Context, appID string, in CreateUserInp
 func (s UsersService) Get(ctx context.Context, appID, userID string) (*User, error) {
 	var out User
 	if err := s.c.call(ctx, http.MethodGet, fmt.Sprintf("/applications/%s/users/%s", url.PathEscape(appID), url.PathEscape(userID)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UserBatch is the result of UsersService.Batch.
+type UserBatch struct {
+	Data []User `json:"data"`
+	// NotFound lists the ids that belong to no user of the application.
+	NotFound []string `json:"not_found"`
+	// RegionsUnavailable lists the regions that could not be asked; Partial is true then.
+	RegionsUnavailable []string `json:"regions_unavailable"`
+	Partial            bool     `json:"partial"`
+}
+
+// Batch fetches up to 100 users by id in one call, across regions.
+func (s UsersService) Batch(ctx context.Context, appID string, ids []string) (*UserBatch, error) {
+	if ids == nil {
+		ids = []string{}
+	}
+	var out UserBatch
+	if err := s.c.call(ctx, http.MethodPost, appPath(appID)+"/users/batch", map[string]any{"ids": ids}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListPasskeys lists a user's passkeys.
+func (s UsersService) ListPasskeys(ctx context.Context, appID, userID string) ([]Passkey, error) {
+	var out struct {
+		Data []Passkey `json:"data"`
+	}
+	if err := s.c.call(ctx, http.MethodGet, appPath(appID)+"/users/"+url.PathEscape(userID)+"/passkeys", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Data, nil
+}
+
+// DeletePasskey removes one passkey of a user.
+func (s UsersService) DeletePasskey(ctx context.Context, appID, userID, passkeyID string) error {
+	return s.c.call(ctx, http.MethodDelete, appPath(appID)+"/users/"+url.PathEscape(userID)+"/passkeys/"+url.PathEscape(passkeyID), nil, nil)
+}
+
+func appPath(appID string) string {
+	return "/applications/" + url.PathEscape(appID)
+}
+
+// setIf adds key to body when the value is not the zero value. The invitation endpoints
+// refuse unknown and null fields, so only what was given is sent.
+func setIf(body map[string]any, key, value string) {
+	if value != "" {
+		body[key] = value
+	}
+}
+
+// InvitationsService is AdminClient.Invitations: invitations for people to become users of an
+// application.
+type InvitationsService struct{ c *AdminClient }
+
+// CreateInvitationInput is the payload for InvitationsService.Create. Only Email and Country
+// are required.
+type CreateInvitationInput struct {
+	Email   string
+	Country string
+	Name    string
+	Profile map[string]any
+	Labels  map[string]string
+	// RedirectURL is the page of yours the invitation link opens; it gets the "fit_…" token.
+	RedirectURL   string
+	ExpiresInDays int
+	InviterName   string
+}
+
+// Create invites one person; Fox Login emails the link.
+func (s InvitationsService) Create(ctx context.Context, appID string, in CreateInvitationInput) (*UserInvitation, error) {
+	body := map[string]any{"email": in.Email, "country": in.Country}
+	setIf(body, "name", in.Name)
+	if in.Profile != nil {
+		body["profile"] = in.Profile
+	}
+	if in.Labels != nil {
+		body["labels"] = in.Labels
+	}
+	setIf(body, "redirect_url", in.RedirectURL)
+	if in.ExpiresInDays > 0 {
+		body["expires_in_days"] = in.ExpiresInDays
+	}
+	setIf(body, "inviter_name", in.InviterName)
+	var out UserInvitation
+	if err := s.c.call(ctx, http.MethodPost, appPath(appID)+"/invitations", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BulkInvitationsInput is the payload for InvitationsService.Bulk.
+type BulkInvitationsInput struct {
+	Emails        []string
+	Country       string
+	Labels        map[string]string
+	RedirectURL   string
+	ExpiresInDays int
+	InviterName   string
+}
+
+// BulkInvitationItem is the outcome for one address of a bulk invitation.
+type BulkInvitationItem struct {
+	Email      string          `json:"email"`
+	Status     string          `json:"status"` // "created" or "failed"
+	Invitation *UserInvitation `json:"invitation,omitempty"`
+	Error      *struct {
+		Code    string         `json:"code"`
+		Message string         `json:"message"`
+		Details map[string]any `json:"details,omitempty"`
+	} `json:"error,omitempty"`
+}
+
+// BulkInvitationsResult is the result of InvitationsService.Bulk.
+type BulkInvitationsResult struct {
+	Data    []BulkInvitationItem `json:"data"`
+	Created int                  `json:"created"`
+	Failed  int                  `json:"failed"`
+}
+
+// Bulk invites many addresses with the same settings. One address failing does not fail the
+// call: see each item's Status.
+func (s InvitationsService) Bulk(ctx context.Context, appID string, in BulkInvitationsInput) (*BulkInvitationsResult, error) {
+	emails := in.Emails
+	if emails == nil {
+		emails = []string{}
+	}
+	body := map[string]any{"emails": emails, "country": in.Country}
+	if in.Labels != nil {
+		body["labels"] = in.Labels
+	}
+	setIf(body, "redirect_url", in.RedirectURL)
+	if in.ExpiresInDays > 0 {
+		body["expires_in_days"] = in.ExpiresInDays
+	}
+	setIf(body, "inviter_name", in.InviterName)
+	var out BulkInvitationsResult
+	if err := s.c.call(ctx, http.MethodPost, appPath(appID)+"/invitations/bulk", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListInvitationsInput filters InvitationsService.List. All fields are optional.
+type ListInvitationsInput struct {
+	Status string // "pending", "accepted", "revoked" or "expired"
+	Email  string
+	Limit  int
+	Cursor string
+}
+
+// InvitationList is one page of invitations.
+type InvitationList struct {
+	Data               []UserInvitation `json:"data"`
+	NextCursor         *string          `json:"next_cursor"`
+	Partial            bool             `json:"partial"`
+	RegionsUnavailable []string         `json:"regions_unavailable"`
+	Counts             map[string]int   `json:"counts"` // pending, accepted, revoked, expired
+}
+
+// List lists the application's invitations, newest first.
+func (s InvitationsService) List(ctx context.Context, appID string, in ListInvitationsInput) (*InvitationList, error) {
+	q := url.Values{}
+	if in.Status != "" {
+		q.Set("status", in.Status)
+	}
+	if in.Email != "" {
+		q.Set("email", in.Email)
+	}
+	if in.Limit > 0 {
+		q.Set("limit", fmt.Sprint(in.Limit))
+	}
+	if in.Cursor != "" {
+		q.Set("cursor", in.Cursor)
+	}
+	path := appPath(appID) + "/invitations"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out InvitationList
+	if err := s.c.call(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s InvitationsService) one(ctx context.Context, method, appID, invitationID, suffix string) (*UserInvitation, error) {
+	var out UserInvitation
+	if err := s.c.call(ctx, method, appPath(appID)+"/invitations/"+url.PathEscape(invitationID)+suffix, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Get fetches one invitation.
+func (s InvitationsService) Get(ctx context.Context, appID, invitationID string) (*UserInvitation, error) {
+	return s.one(ctx, http.MethodGet, appID, invitationID, "")
+}
+
+// Revoke makes a pending invitation unusable.
+func (s InvitationsService) Revoke(ctx context.Context, appID, invitationID string) (*UserInvitation, error) {
+	return s.one(ctx, http.MethodPost, appID, invitationID, "/revoke")
+}
+
+// Resend emails a pending invitation again.
+func (s InvitationsService) Resend(ctx context.Context, appID, invitationID string) (*UserInvitation, error) {
+	return s.one(ctx, http.MethodPost, appID, invitationID, "/resend")
+}
+
+// ProvidersService is AdminClient.Providers: the social login providers of an application
+// ("google", "microsoft", "github", "apple").
+type ProvidersService struct{ c *AdminClient }
+
+// List lists the providers and their state.
+func (s ProvidersService) List(ctx context.Context, appID string) ([]Provider, error) {
+	var out struct {
+		Data []Provider `json:"data"`
+	}
+	if err := s.c.call(ctx, http.MethodGet, appPath(appID)+"/providers", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Data, nil
+}
+
+// Get fetches one provider.
+func (s ProvidersService) Get(ctx context.Context, appID, provider string) (*Provider, error) {
+	var out Provider
+	if err := s.c.call(ctx, http.MethodGet, appPath(appID)+"/providers/"+url.PathEscape(provider), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ProviderCredentials are the credentials of your own app at a provider (Mode "custom").
+// They are write-only: the API never returns secrets. Apple uses ServicesID, TeamID, KeyID and
+// PrivateKey; the others ClientID and ClientSecret. Empty fields are not sent.
+type ProviderCredentials struct {
+	ClientID     string
+	ClientSecret string
+	ServicesID   string
+	TeamID       string
+	KeyID        string
+	PrivateKey   string
+}
+
+// UpdateProviderInput is the payload for ProvidersService.Update. Nil / empty fields are left
+// as they are.
+type UpdateProviderInput struct {
+	Enabled     *bool
+	Mode        string // "platform" (Fox Login's own app) or "custom" (yours, with Credentials)
+	Credentials *ProviderCredentials
+}
+
+// Update turns a provider on or off and sets its mode and credentials.
+func (s ProvidersService) Update(ctx context.Context, appID, provider string, in UpdateProviderInput) (*Provider, error) {
+	body := map[string]any{}
+	if in.Enabled != nil {
+		body["enabled"] = *in.Enabled
+	}
+	setIf(body, "mode", in.Mode)
+	if c := in.Credentials; c != nil {
+		creds := map[string]any{}
+		setIf(creds, "client_id", c.ClientID)
+		setIf(creds, "client_secret", c.ClientSecret)
+		setIf(creds, "services_id", c.ServicesID)
+		setIf(creds, "team_id", c.TeamID)
+		setIf(creds, "key_id", c.KeyID)
+		setIf(creds, "private_key", c.PrivateKey)
+		body["credentials"] = creds
+	}
+	var out Provider
+	if err := s.c.call(ctx, http.MethodPut, appPath(appID)+"/providers/"+url.PathEscape(provider), body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

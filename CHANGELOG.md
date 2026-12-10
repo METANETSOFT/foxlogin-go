@@ -2,6 +2,50 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.10.0-beta.1] - 2026-12-10
+
+Pre-release (tag `v0.10.0-beta.1`): it follows server features that are not on the production
+service yet. Brings the Go SDK up to the JavaScript SDK 0.10.0-beta.1.
+
+### Added
+
+- **Token verification.** `VerifyToken` picks the key by the token's `kid` from a key set with
+  several keys and accepts ML-DSA-44 tokens (FIPS 204, RFC 9964, JWK type `AKP`) next to EdDSA,
+  for applications that set `token_alg`. A token whose `alg` is not the algorithm of its key is
+  refused. ML-DSA-44 is checked by `github.com/cloudflare/circl` (new dependency). New
+  `VerifyOptions.Algorithm` (`AlgEdDSA`, `AlgMLDSA44`): set it to your application's
+  `token_alg` to refuse a token signed with the other algorithm. New `VerificationKey`,
+  `VerificationKeySource` and `NewStaticJWKS` (a fixed key set with both key types).
+- **Token claims.** `SessionClaims` has the optional `AMR`, `AuthTime`, `MFA`, `MFATime`,
+  `Email` and `EmailVerified`. `RequireFreshAuth(claims, FreshAuthOptions{MaxAge, MFA,
+  MFAMaxAge})` returns `step_up_required` (403, `Details["factor"]`) before a sensitive
+  action; `Client.StepUp` gets the fresh token (the refresh token is kept).
+- **Sign-up in steps:** `StartSignUp`, `CheckSignUpCode`, `CompleteSignUp`.
+- **Password reset by link:** `StartPasswordResetInput.RedirectURL` (result `link_sent`),
+  `CheckPasswordResetLink`, `ConfirmPasswordResetLink`.
+- **Passkeys:** `StartPasskeyRegistration` / `FinishPasskeyRegistration`, `ListPasskeys`,
+  `RenamePasskey`, `DeletePasskey`, `StartPasskeySignIn` / `FinishPasskeySignIn`,
+  `StartPasskeyMfa` / `FinishPasskeyMfa`. Your page runs the browser prompt; the SDK carries
+  the JSON. `SignInResult.Factors` lists the second factors when the server sends them.
+- **Invitations:** `LookupInvitation`, `AcceptInvitation`; `AdminClient.Invitations`
+  (`Create`, `Bulk`, `List`, `Get`, `Revoke`, `Resend`).
+- **More providers:** `OAuthSignInURL` for Microsoft, GitHub and Apple (and Google; any other
+  provider fails with `invalid_provider` before a request); `HandleRedirect` handles all of
+  them and magic links (`SendMagicLink`, `SignInWithMagicLink`). `AdminClient.Providers`
+  (`List`, `Get`, `Update`).
+- **SMS as a second factor:** `SendMfaSmsCode`, `VerifyMfaInput.Factor` (`"sms"`),
+  `SetupSmsMfa`, `EnableSmsMfa`, `SendSmsMfaCode`, `RemoveSmsMfa`.
+- **Hosted sign-in pages:** `NewPKCE`, `HostedSignInURL`, `HandleHostedRedirect` (S256 PKCE
+  and a state check), `ExchangeHostedCode` (at the region of `fox_region`),
+  `HostedSignOutURL`.
+- `AdminClient.Users`: `Batch`, `ListPasskeys`, `DeletePasskey`.
+
+### Changed
+
+- `VerifyToken` now also refuses a token without a `kid` or without `sub` (Fox Login never
+  issued such tokens). The error for a provider sign-in that did not finish no longer says
+  "Google". Every other existing call and result is unchanged.
+
 ## [0.9.0] - 2026-12-04
 
 This release covers the JavaScript SDK 0.7.0, 0.8.0 and 0.9.0 (this SDK skipped 0.7.0 and

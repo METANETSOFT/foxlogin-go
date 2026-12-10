@@ -101,6 +101,9 @@ type storedSession struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	// SessionID is the id of the server session (for the hosted sign-out page). Empty in
+	// sessions stored by an SDK older than 0.10.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // Client is the end-user part of the Fox Login SDK: sign-up, sign-in and session management,
@@ -267,19 +270,24 @@ func (c *Client) ensureLoaded(ctx context.Context) error {
 
 // save stores the session. An empty host keeps the host of the current session.
 func (c *Client) save(ctx context.Context, user User, t TokenPair, host string) error {
-	if host == "" {
-		c.mu.Lock()
-		if c.session != nil {
+	sessionID := t.SessionID
+	c.mu.Lock()
+	if c.session != nil {
+		if host == "" {
 			host = c.session.Host
 		}
-		c.mu.Unlock()
+		if sessionID == "" {
+			sessionID = c.session.SessionID
+		}
 	}
+	c.mu.Unlock()
 	s := &storedSession{
 		Host:         host,
 		User:         user,
 		AccessToken:  t.AccessToken,
 		RefreshToken: t.RefreshToken,
 		ExpiresAt:    time.Now().Add(time.Duration(t.ExpiresIn) * time.Second),
+		SessionID:    sessionID,
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -552,14 +560,22 @@ type GoogleRedirectResult struct {
 // Otherwise the fox_code is exchanged at the region that issued it (fox_region), or the new
 // user's next step is returned (country_required, profile_required).
 func (c *Client) HandleGoogleRedirect(ctx context.Context, query url.Values, expectedState string) (*GoogleRedirectResult, error) {
-	if !query.Has("fox_code") && !query.Has("fox_status") && !query.Has("fox_error") {
+	if !query.Has("fox_code") && !query.Has("fox_status") && !query.Has("fox_error") && !query.Has("fox_magic") {
 		return nil, nil
+	}
+	// A magic link may be opened in another browser than the one that asked for it: no state.
+	if magic := query.Get("fox_magic"); magic != "" {
+		res, err := c.SignInWithMagicLink(ctx, SignInWithMagicLinkInput{Token: magic, Region: query.Get("fox_region")})
+		if err != nil {
+			return nil, err
+		}
+		return &GoogleRedirectResult{Status: res.Status, SignIn: res}, nil
 	}
 	if expectedState != "" && query.Get("state") != expectedState {
 		return nil, &Error{Status: 400, Code: "invalid_state", Message: "The sign-in did not start in this browser. Start again."}
 	}
 	if e := query.Get("fox_error"); e != "" {
-		return nil, &Error{Status: 400, Code: e, Message: fmt.Sprintf("Google sign-in did not finish (%s).", e), Retryable: e != "access_denied"}
+		return nil, &Error{Status: 400, Code: e, Message: fmt.Sprintf("The sign-in did not finish (%s).", e), Retryable: e != "access_denied" && e != "email_not_verified"}
 	}
 	switch query.Get("fox_status") {
 	case "country_required":
@@ -731,14 +747,18 @@ type SignInResult struct {
 	MFARequired      bool
 	MFASetupRequired bool
 	MFAToken         string
+	// Factors lists the second factors the user can use ("totp", "sms", "passkey") when the
+	// server sends them with mfa_required / mfa_setup_required. Nil otherwise.
+	Factors []string
 }
 
 // signInResponse mirrors the wire shape of every sign-in-shaped endpoint: either a Session, or
 // {"status": "mfa_required" | "mfa_setup_required", "mfa_token": "..."}.
 type signInResponse struct {
-	Status   string `json:"status"`
-	MfaToken string `json:"mfa_token"`
-	User     User   `json:"user"`
+	Status   string   `json:"status"`
+	MfaToken string   `json:"mfa_token"`
+	Factors  []string `json:"factors"`
+	User     User     `json:"user"`
 	TokenPair
 }
 
@@ -765,6 +785,7 @@ func (c *Client) completeSignIn(ctx context.Context, host, path string, body map
 			MFARequired:      resp.Status == "mfa_required",
 			MFASetupRequired: resp.Status == "mfa_setup_required",
 			MFAToken:         resp.MfaToken,
+			Factors:          resp.Factors,
 		}, nil
 	}
 	// The session belongs to the user's region (a Google sign-up may be created elsewhere).
@@ -817,6 +838,9 @@ func (c *Client) SignIn(ctx context.Context, in SignInInput) (*SignInResult, err
 type VerifyMfaInput struct {
 	MFAToken string
 	Code     string // a 6-digit TOTP code or a recovery code
+	// Factor is "sms" for the code texted by SendMfaSmsCode. Empty (the default) for a TOTP
+	// or recovery code; it is sent only when set.
+	Factor string
 }
 
 // VerifyMfa finishes a sign-in that returned MFARequired, posting the TOTP (or recovery) code
@@ -829,10 +853,11 @@ func (c *Client) VerifyMfa(ctx context.Context, in VerifyMfaInput) (*User, error
 		host = c.baseURL
 	}
 	var s Session
-	if err := c.postTo(ctx, host, "/v1/client/sign_in/mfa", map[string]any{
-		"mfa_token": in.MFAToken,
-		"code":      in.Code,
-	}, &s); err != nil {
+	body := map[string]any{"mfa_token": in.MFAToken, "code": in.Code}
+	if in.Factor != "" {
+		body["factor"] = in.Factor
+	}
+	if err := c.postTo(ctx, host, "/v1/client/sign_in/mfa", body, &s); err != nil {
 		return nil, err
 	}
 	c.routeMu.Lock()
@@ -1050,17 +1075,24 @@ func (c *Client) SignInWithCode(ctx context.Context, in SignInWithCodeInput) (*S
 // StartPasswordResetInput is the payload for StartPasswordReset.
 type StartPasswordResetInput struct {
 	Email string
+	// RedirectURL is the page of yours a reset link opens (one of the application's redirect
+	// URLs), for applications that use reset links. Optional.
+	RedirectURL string
 }
 
-// StartPasswordReset emails a password reset code. It always resolves to
-// {Status: "code_sent"}.
+// StartPasswordReset emails a password reset code, or a link when the application uses reset
+// links. It always resolves to {Status: "code_sent"} or {Status: "link_sent"}.
 func (c *Client) StartPasswordReset(ctx context.Context, in StartPasswordResetInput) (*SignUpResult, error) {
 	var out SignUpResult
 	host, err := c.hostForEmail(ctx, in.Email)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.postTo(ctx, host, "/v1/client/password_reset", map[string]any{"email": in.Email}, &out); err != nil {
+	body := map[string]any{"email": in.Email}
+	if in.RedirectURL != "" {
+		body["redirect_url"] = in.RedirectURL
+	}
+	if err := c.postTo(ctx, host, "/v1/client/password_reset", body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
