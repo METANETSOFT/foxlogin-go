@@ -568,4 +568,12 @@ func TestDiscoveryVerifyTokenUsesTheDocumentsKeySetsAndIssuer(t *testing.T) {
 	if _, err := foxlogin.VerifyToken(ctx, other, foxlogin.VerifyOptions{HTTPClient: client, Issuer: "https://api.foxlogin.app"}); err != nil {
 		t.Fatal(err)
 	}
+	// An unknown kid within 30 s of the last read does not read the document again.
+	reads := len(f.docs())
+	stray := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{"iss": "https://id.foxlogin.app", "sub": "u", "exp": time.Now().Add(time.Minute).Unix()})
+	stray.Header["kid"] = "nobody"
+	strayToken, _ := stray.SignedString(priv)
+	_, err = foxlogin.VerifyToken(ctx, strayToken, foxlogin.VerifyOptions{HTTPClient: client})
+	eq(t, "unknown kid", code(err), "invalid_token")
+	eq(t, "document reads after an unknown kid", len(f.docs()), reads)
 }
