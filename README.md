@@ -424,6 +424,49 @@ _, err = admin.Providers.Update(ctx, "app_123", "github", foxlogin.UpdateProvide
 })
 ```
 
+## Hosts and paths: the discovery document
+
+The SDK does not hard-code where Fox Login's servers are. On first use it reads the
+deployment's discovery document, `GET /.well-known/foxlogin-configuration` (which regions
+exist, their hosts, the key sets, and the method, path and kind of server of every
+operation), and sends every call where the document says. A region or path added after this
+version was released is used without updating it.
+
+- **Cache.** The document is kept in memory (and, in `Client`, in the session `Storage`) for
+  its `max-age` (5 minutes); after that calls use the copy while it is revalidated in the
+  background with `If-None-Match` (a `304` keeps the copy).
+- **Fallback.** When Fox Login cannot be reached, or answers something that is not a usable
+  document, calls go on with the last good copy, and without one with the built-in hosts and
+  paths (today's). Discovery never fails a sign-in by itself.
+- **Host check.** A document is used only when every host in it is `https` on `foxlogin.app`
+  or a name under it. Anything else (a tampered or misconfigured document) is ignored and the
+  last good copy stays in use.
+- **Override (tests, self-hosting, staging).** `BaseURL` reads the document from that host and
+  trusts that host name; `DiscoveryURL` reads it from another address;
+  `AllowedHosts: []string{"auth.example.com", "http://localhost:8081"}` lets the document name
+  other hosts. `http` is accepted only for `localhost`, `127.0.0.1` and `::1`, and only when
+  allowed this way. `RegionHosts` still pins a region's host.
+
+```go
+fox, _ := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_...", BaseURL: "http://localhost:8081"})
+doc := fox.GetDiscovery(ctx) // the document in use (or the built-ins)
+
+// Any operation by its name (operationId in the API reference), also one newer than the package:
+var sessions map[string]any
+err := fox.Request(ctx, "client.sessions.list", foxlogin.RequestOptions{}, &sessions) // signed-in user's region
+start, err := fox.OperationURL(ctx, "oauth.start", foxlogin.RequestOptions{Params: map[string]string{"provider": "github"}})
+
+admin, _ := foxlogin.NewAdminClient(foxlogin.AdminOptions{SecretKey: os.Getenv("FOXLOGIN_SECRET_KEY")})
+err = admin.Request(ctx, "users.sessions.revoke_all", foxlogin.RequestOptions{
+	Params: map[string]string{"app_id": "app_...", "user_id": "usr_..."},
+}, nil)
+```
+
+`Request` fills the `{name}` placeholders of the path from `Params` (URL-encoded), adds
+`Query`, sends `Body` as JSON and returns `*foxlogin.Error` like the typed methods.
+`VerifyToken` uses the document too: the key sets of every region (`jwks_uris`) and its
+`issuer`; `JWKSURL`, `Keys` and `Issuer` still override them.
+
 ## Errors
 
 Every failing call returns a `*foxlogin.Error` (works with `errors.As`) carrying `Status`,

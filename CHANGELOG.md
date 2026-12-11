@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.11.0-beta.1] - 2026-12-11
+
+Pre-release (tag `v0.11.0-beta.1`): SDK contract 0.11, hosts and paths come from the
+deployment's discovery document.
+
+- **Discovery.** Every call looks its operation up in
+  `GET /.well-known/foxlogin-configuration` (method, path, kind of server) and goes to the host
+  the document names: region hosts, the Management API, the key sets. A region or path added
+  later is used without updating the module. The document is read on first use, kept for its
+  `max-age` (memory, and the session `Storage` in `Client`) and revalidated with
+  `If-None-Match`. When it cannot be read the last good copy is used, and without one the
+  built-in hosts and paths; a document naming a host outside `foxlogin.app` is ignored.
+- **New options** `DiscoveryURL` and `AllowedHosts` (`ClientOptions`, `AdminOptions`,
+  `VerifyOptions`); `BaseURL` now also reads the document from that host and trusts it. `http`
+  only for localhost. `VerifyOptions` also gets `Issuer` and `HTTPClient`.
+- **New methods.** `Client.Request`, `Client.OperationURL`, `Client.GetDiscovery`;
+  `AdminClient.Request`, `AdminClient.GetDiscovery`; types `DiscoveryDocument`,
+  `RequestOptions`.
+- **VerifyToken** loads the key set of every region the document lists (`jwks_uris`) and
+  checks `iss` against the document's `issuer`; an unknown `kid` reads the document again
+  first (at most every 30 seconds). With `JWKSURL` or `Keys` no document is read and the
+  issuer is `https://api.foxlogin.app` unless `Issuer` says otherwise.
+- `AdminOptions.BaseURL` still pins the Management API host; without it the host is the
+  document's `management_api`.
+- The URL builders (`HostedSignInURL`, `OAuthSignInURL`, `GoogleSignInURL`) return at once, so
+  they use the document already read (or the built-ins before the first read).
+
 ## [0.10.0-beta.1] - 2026-12-10
 
 Pre-release (tag `v0.10.0-beta.1`): it follows server features that are not on the production
