@@ -2,6 +2,7 @@ package foxlogin
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,8 +96,11 @@ type ClientOptions struct {
 }
 
 type storedSession struct {
-	// Host of the user's region: refresh, sign-out and profile calls go there.
+	// Host is a host a region named for this account with 409 wrong_region (HostRegion is set
+	// then). Without HostRegion it is the host the sign-in went to, kept by older versions and
+	// not used: calls after sign-in go to the host of the account's region.
 	Host         string    `json:"host,omitempty"`
+	HostRegion   string    `json:"host_region,omitempty"`
 	User         User      `json:"user"`
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
@@ -109,11 +113,13 @@ type storedSession struct {
 // Client is the end-user part of the Fox Login SDK: sign-up, sign-in and session management,
 // authenticated with a publishable key. Create one Client per application.
 type Client struct {
-	baseURL    string
-	key        string
-	storage    SessionStorage
-	httpClient *http.Client
-	storageKey string
+	baseURL string
+	// entryRegion is the region of the publishable key, upper-cased ("EU" for pk_live_eu_…).
+	entryRegion string
+	key         string
+	storage     SessionStorage
+	httpClient  *http.Client
+	storageKey  string
 
 	mu       sync.Mutex
 	session  *storedSession
@@ -179,12 +185,13 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	}
 
 	return &Client{
-		baseURL:    baseURL,
-		key:        key,
-		storage:    storage,
-		httpClient: httpClient,
-		storageKey: storageKey,
-		listeners:  map[int]func(AuthState){},
+		baseURL:     baseURL,
+		entryRegion: strings.ToUpper(region),
+		key:         key,
+		storage:     storage,
+		httpClient:  httpClient,
+		storageKey:  storageKey,
+		listeners:   map[int]func(AuthState){},
 
 		hostOverrides: overrides,
 		emailHosts:    map[string]string{},
@@ -271,10 +278,13 @@ func (c *Client) ensureLoaded(ctx context.Context) error {
 // save stores the session. An empty host keeps the host of the current session.
 func (c *Client) save(ctx context.Context, user User, t TokenPair, host string) error {
 	sessionID := t.SessionID
+	hostRegion := ""
 	c.mu.Lock()
 	if c.session != nil {
+		// A new sign-in (host given) drops a host learned from wrong_region.
 		if host == "" {
 			host = c.session.Host
+			hostRegion = c.session.HostRegion
 		}
 		if sessionID == "" {
 			sessionID = c.session.SessionID
@@ -283,6 +293,7 @@ func (c *Client) save(ctx context.Context, user User, t TokenPair, host string) 
 	c.mu.Unlock()
 	s := &storedSession{
 		Host:         host,
+		HostRegion:   hostRegion,
 		User:         user,
 		AccessToken:  t.AccessToken,
 		RefreshToken: t.RefreshToken,
@@ -442,18 +453,108 @@ func (c *Client) locate(ctx context.Context, k string, body map[string]any) (str
 	return host, nil
 }
 
-// sessionHost returns the host of the signed-in user's region (the entry host when signed out).
+// sessionHost returns the host of the region the signed-in account lives in: every call after
+// sign-in (refresh, sign-out, profile, password, sessions, MFA, step-up, passkeys, SMS) goes
+// there, whichever host the sign-in went to. The entry host when signed out.
 func (c *Client) sessionHost(ctx context.Context) string {
+	_ = c.ensureLoaded(ctx)
 	c.mu.Lock()
 	s := c.session
 	c.mu.Unlock()
 	if s == nil {
 		return c.baseURL
 	}
-	if s.Host != "" {
+	if s.Host != "" && s.HostRegion != "" {
 		return s.Host
 	}
-	return c.hostOf(ctx, s.User.Region)
+	region := accountRegion(s)
+	if region == "" {
+		if s.Host != "" {
+			return s.Host
+		}
+		return c.baseURL
+	}
+	if h, ok := c.hostOverrides[region]; ok {
+		return h
+	}
+	// The entry region's host is the base URL.
+	if region == c.entryRegion {
+		return c.baseURL
+	}
+	return c.hostOf(ctx, region)
+}
+
+// AccountHost returns the host of the region the signed-in user's account lives in (the entry
+// host when signed out), for the application's own calls to the end-user API with GetToken.
+func (c *Client) AccountHost(ctx context.Context) string {
+	return c.sessionHost(ctx)
+}
+
+var userRegion = regexp.MustCompile(`^usr_([a-z]{2})_`)
+
+// accountRegion returns the region the signed-in account lives in: the user's region, else
+// the rgn claim of the access token, else the region in the user id ("usr_tr_…"). "" when none
+// names one.
+func accountRegion(s *storedSession) string {
+	if r := strings.TrimSpace(s.User.Region); r != "" {
+		return strings.ToUpper(r)
+	}
+	if r := rgnOfToken(s.AccessToken); r != "" {
+		return r
+	}
+	if m := userRegion.FindStringSubmatch(s.User.ID); m != nil {
+		return strings.ToUpper(m[1])
+	}
+	return ""
+}
+
+// rgnOfToken returns the rgn claim of a JWT (read, not verified), or "".
+func rgnOfToken(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Rgn string `json:"rgn"`
+	}
+	if json.Unmarshal(raw, &claims) != nil {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimSpace(claims.Rgn))
+}
+
+// atAccountHost performs a call after sign-in at the account's host. It follows one
+// 409 wrong_region and remembers the host it names.
+func (c *Client) atAccountHost(ctx context.Context, method, path string, headers map[string]string, body, out any) error {
+	err := doRequest(ctx, c.httpClient, method, c.sessionHost(ctx)+path, headers, body, out)
+	next := c.wrongRegionHost(err)
+	if err == nil || next == "" {
+		return err
+	}
+	region, _ := detailString(err, "region")
+	region = strings.ToUpper(region)
+	if region == "" {
+		region = "?"
+	}
+	c.mu.Lock()
+	var learned *storedSession
+	if c.session != nil {
+		ns := *c.session
+		ns.Host, ns.HostRegion = next, region
+		c.session = &ns
+		learned = &ns
+	}
+	c.mu.Unlock()
+	if learned != nil {
+		if raw, mErr := json.Marshal(learned); mErr == nil {
+			_ = c.storage.Set(ctx, c.storageKey, string(raw))
+		}
+	}
+	return doRequest(ctx, c.httpClient, method, next+path, headers, body, out)
 }
 
 // CheckAvailabilityInput is the payload for CheckAvailability.
@@ -967,7 +1068,7 @@ func (c *Client) mfaCall(ctx context.Context, path string, body map[string]any, 
 	if token == "" {
 		return &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
 	}
-	return doRequest(ctx, c.httpClient, http.MethodPost, c.sessionHost(ctx)+path, map[string]string{
+	return c.atAccountHost(ctx, http.MethodPost, path, map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 		"Authorization":         "Bearer " + token,
 	}, body, out)
@@ -1178,7 +1279,9 @@ func (c *Client) doRefresh(ctx context.Context) (string, error) {
 	}
 
 	var t TokenPair
-	err := c.postTo(ctx, c.sessionHost(ctx), "/v1/client/token", map[string]any{"refresh_token": s.RefreshToken}, &t)
+	err := c.atAccountHost(ctx, http.MethodPost, "/v1/client/token", map[string]string{
+		"X-Fox-Publishable-Key": c.key,
+	}, map[string]any{"refresh_token": s.RefreshToken}, &t)
 	if err != nil {
 		var fe *Error
 		if errors.As(err, &fe) && fe.Status == 401 {
@@ -1257,8 +1360,9 @@ func (c *Client) profileRequest(ctx context.Context, method string, body any) (*
 		return nil, &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
 	}
 	var u User
-	if err := doRequest(ctx, c.httpClient, method, c.sessionHost(ctx)+"/v1/client/profile", map[string]string{
-		"Authorization": "Bearer " + token,
+	if err := c.atAccountHost(ctx, method, "/v1/client/profile", map[string]string{
+		"X-Fox-Publishable-Key": c.key,
+		"Authorization":         "Bearer " + token,
 	}, body, &u); err != nil {
 		return nil, err
 	}

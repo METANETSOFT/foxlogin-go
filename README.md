@@ -76,7 +76,7 @@ result, err = client.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInpu
 You never pick a region. Each user is stored in the region of the country they choose at
 sign-up (Türkiye → TR, every other country → EU), and the client sends every call to the right
 place: sign-up to the country's region, sign-in and codes to the region that has the address,
-session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same for
+every call after sign-in (refresh, sign-out, profile, 2FA, step-up, passkeys, SMS) to the region the account lives in (`AccountHost(ctx)` names its host). Your code is the same for
 every user. `client.RegionForCountry(ctx, "TR")` tells you the region; for tests or
 self-hosting, `ClientOptions.RegionHosts` overrides the host of a region
 (`map[string]string{"EU": "http://localhost:8081", "TR": "http://localhost:8082"}`).

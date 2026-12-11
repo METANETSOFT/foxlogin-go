@@ -73,7 +73,7 @@ func (c *Client) authed(ctx context.Context, method, path string, body, out any)
 	if token == "" {
 		return &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
 	}
-	return doRequest(ctx, c.httpClient, method, c.sessionHost(ctx)+path, map[string]string{
+	return c.atAccountHost(ctx, method, path, map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 		"Authorization":         "Bearer " + token,
 	}, body, out)
