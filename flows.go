@@ -30,7 +30,7 @@ func (c *Client) hostOfToken(ctx context.Context, token, prefix string) string {
 			return c.hostOf(ctx, strings.ToUpper(m[1]))
 		}
 	}
-	return c.baseURL
+	return c.entryHost(ctx)
 }
 
 // wrongRegionHost returns the host to retry at for a 409 wrong_region answer, or "".
@@ -85,7 +85,7 @@ func (c *Client) mfaHost(mfaToken string) string {
 	if host := c.mfaHosts[mfaToken]; host != "" {
 		return host
 	}
-	return c.baseURL
+	return c.entryHostNow()
 }
 
 // ---- sign-up in steps ----
@@ -343,7 +343,7 @@ func (c *Client) OAuthSignInURL(in OAuthSignInURLInput) (string, error) {
 	if in.Country != "" {
 		q.Set("country", in.Country)
 	}
-	return c.baseURL + "/v1/oauth/" + in.Provider + "/start?" + q.Encode(), nil
+	return relocate(c.discovery.current(), c.entryHostNow()+"/v1/oauth/"+in.Provider+"/start?"+q.Encode()), nil
 }
 
 // HandleRedirect handles the query of the page a provider sign-in (Google, Microsoft, GitHub,
@@ -384,7 +384,7 @@ type SignInWithMagicLinkInput struct {
 // SignInWithMagicLink signs in with the token of a magic link, at the region the link names.
 // HandleRedirect does this for you.
 func (c *Client) SignInWithMagicLink(ctx context.Context, in SignInWithMagicLinkInput) (*SignInResult, error) {
-	host := c.baseURL
+	host := c.entryHost(ctx)
 	if in.Region != "" {
 		host = c.hostOf(ctx, in.Region)
 	}
@@ -569,7 +569,7 @@ type FinishPasskeyInput struct {
 
 // FinishPasskeySignIn sends the browser's answer and signs the user in.
 func (c *Client) FinishPasskeySignIn(ctx context.Context, in FinishPasskeyInput) (*SignInResult, error) {
-	return c.completeSignIn(ctx, c.baseURL, "/v1/client/sign_in/passkey/verify",
+	return c.completeSignIn(ctx, c.entryHost(ctx), "/v1/client/sign_in/passkey/verify",
 		map[string]any{"passkey_token": in.PasskeyToken, "credential": in.Credential})
 }
 
@@ -663,7 +663,7 @@ func (c *Client) HostedSignInURL(in HostedSignInURLInput) (string, error) {
 	if in.Locale != "" {
 		q.Set("locale", in.Locale)
 	}
-	return c.baseURL + "/hosted/" + page + "?" + q.Encode(), nil
+	return relocate(c.discovery.current(), c.entryHostNow()+"/hosted/"+page+"?"+q.Encode()), nil
 }
 
 // ExchangeHostedCodeInput is the payload for ExchangeHostedCode.
@@ -677,7 +677,7 @@ type ExchangeHostedCodeInput struct {
 // ExchangeHostedCode exchanges the code a hosted page returned for a session, at the region
 // in fox_region. A refusal is invalid_grant (400) with Details["reason"].
 func (c *Client) ExchangeHostedCode(ctx context.Context, in ExchangeHostedCodeInput) (*SignInResult, error) {
-	host := c.baseURL
+	host := c.entryHost(ctx)
 	if in.Region != "" {
 		host = c.hostOf(ctx, in.Region)
 	}
@@ -739,5 +739,5 @@ func (c *Client) HostedSignOutURL(ctx context.Context, in HostedSignOutURLInput)
 	if in.Locale != "" {
 		q.Set("locale", in.Locale)
 	}
-	return c.sessionHost(ctx) + "/hosted/sign-out?" + q.Encode(), nil
+	return relocate(c.discovery.get(ctx, c.httpClient), c.sessionHost(ctx)+"/hosted/sign-out?"+q.Encode()), nil
 }

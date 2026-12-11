@@ -89,6 +89,14 @@ type ClientOptions struct {
 	// upper-cased and trailing slashes removed. Overrides win over every host Fox Login answers
 	// with. Used for tests and self-hosting.
 	RegionHosts map[string]string
+	// DiscoveryURL is where the discovery document is read from (a host, or the full URL of
+	// the document). Default: BaseURL, else the publishable key's region host. Its host is
+	// trusted like BaseURL's.
+	DiscoveryURL string
+	// AllowedHosts lets the discovery document name hosts outside foxlogin.app: a host name
+	// ("auth.example.com", https only) or an origin ("http://localhost:8081"). http is
+	// accepted only for localhost, 127.0.0.1 and ::1.
+	AllowedHosts []string
 	// Storage is where the session is persisted. Defaults to NewMemoryStorage().
 	Storage SessionStorage
 	// HTTPClient is the HTTP client used for requests. Defaults to http.DefaultClient.
@@ -127,6 +135,7 @@ type Client struct {
 	inflight *inflightRefresh
 
 	hostOverrides map[string]string
+	discovery     *discovery
 
 	routeMu sync.Mutex
 	config  *AppConfig
@@ -184,7 +193,13 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		storageKey = storageKey[:32]
 	}
 
+	discoveryBase := opts.DiscoveryURL
+	if discoveryBase == "" {
+		discoveryBase = baseURL
+	}
+
 	return &Client{
+		discovery:   newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL}, opts.AllowedHosts), storage),
 		baseURL:     baseURL,
 		entryRegion: strings.ToUpper(region),
 		key:         key,
@@ -334,13 +349,95 @@ func (c *Client) clear(ctx context.Context) error {
 }
 
 func (c *Client) post(ctx context.Context, path string, body, out any) error {
-	return c.postTo(ctx, c.baseURL, path, body, out)
+	return c.postTo(ctx, c.entryHost(ctx), path, body, out)
 }
 
 func (c *Client) postTo(ctx context.Context, host, path string, body, out any) error {
-	return doRequest(ctx, c.httpClient, http.MethodPost, host+path, map[string]string{
+	return c.send(ctx, http.MethodPost, host, path, map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 	}, body, out)
+}
+
+// send performs a call of a typed method: path is its built-in path; the operation's method
+// and path come from the discovery document.
+func (c *Client) send(ctx context.Context, method, host, path string, headers map[string]string, body, out any) error {
+	m, p := resolve(c.discovery.get(ctx, c.httpClient), method, path)
+	return doRequest(ctx, c.httpClient, m, host+p, headers, body, out)
+}
+
+// entryHost is the host of the publishable key's region (or BaseURL).
+func (c *Client) entryHost(ctx context.Context) string {
+	return c.hostOf(ctx, c.entryRegion)
+}
+
+// entryHostNow is entryHost without waiting for the discovery document (URL builders).
+func (c *Client) entryHostNow() string {
+	if h, ok := c.hostOverrides[c.entryRegion]; ok {
+		return h
+	}
+	if r, ok := c.discovery.current().Regions[c.entryRegion]; ok && r.Host != "" {
+		return r.Host
+	}
+	return builtinRegionHost(c.entryRegion)
+}
+
+// GetDiscovery returns the discovery document in use: which regions exist, their hosts and
+// every operation's method, path and kind of server. It is read on first use and kept for its
+// max-age; the built-in hosts and paths when Fox Login could not be reached yet.
+func (c *Client) GetDiscovery(ctx context.Context) DiscoveryDocument {
+	return c.discovery.get(ctx, c.httpClient)
+}
+
+// Request sends any end-user operation of the discovery document by its name (operationId in
+// the API reference), also one newer than this package, and decodes the answer into out (which
+// may be nil). It goes to opts.Region's host, else the signed-in account's region (with its
+// access token as Bearer, following one 409 wrong_region), else the publishable key's region.
+// A Management API operation fails with wrong_server; use AdminClient.Request.
+func (c *Client) Request(ctx context.Context, operation string, opts RequestOptions, out any) error {
+	doc := c.discovery.get(ctx, c.httpClient)
+	op, err := operationOf(doc, operation)
+	if err != nil {
+		return err
+	}
+	if op.Server != "region" {
+		return &Error{Status: 0, Code: "wrong_server", Message: fmt.Sprintf("%q is not an end-user API operation (server %q).", operation, op.Server), Details: map[string]any{"server": op.Server}}
+	}
+	path, err := fillPath(op, opts.Params, opts.Query)
+	if err != nil {
+		return err
+	}
+	headers := map[string]string{"X-Fox-Publishable-Key": c.key}
+	if opts.Region != "" {
+		return doRequest(ctx, c.httpClient, op.Method, c.hostOf(ctx, opts.Region)+path, headers, opts.Body, out)
+	}
+	token, err := c.GetToken(ctx)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return doRequest(ctx, c.httpClient, op.Method, c.entryHost(ctx)+path, headers, opts.Body, out)
+	}
+	headers["Authorization"] = "Bearer " + token
+	return c.accountCall(ctx, op.Method, path, headers, opts.Body, out, false)
+}
+
+// OperationURL returns the URL of an operation the browser opens ("hosted" operations such as
+// hosted.sign_in or oauth.start): at opts.Region's host, else the signed-in account's, else the
+// publishable key's.
+func (c *Client) OperationURL(ctx context.Context, operation string, opts RequestOptions) (string, error) {
+	op, err := operationOf(c.discovery.get(ctx, c.httpClient), operation)
+	if err != nil {
+		return "", err
+	}
+	path, err := fillPath(op, opts.Params, opts.Query)
+	if err != nil {
+		return "", err
+	}
+	host := c.sessionHost(ctx)
+	if opts.Region != "" {
+		host = c.hostOf(ctx, opts.Region)
+	}
+	return host + path, nil
 }
 
 // GetAppConfig returns the application's public configuration: name, region, which sign-in
@@ -355,7 +452,7 @@ func (c *Client) GetAppConfig(ctx context.Context) (*AppConfig, error) {
 		return cached, nil
 	}
 	var out AppConfig
-	if err := doRequest(ctx, c.httpClient, http.MethodGet, c.baseURL+"/v1/client/app", map[string]string{
+	if err := c.send(ctx, http.MethodGet, c.entryHost(ctx), "/v1/client/app", map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 	}, nil, &out); err != nil {
 		return nil, err
@@ -369,19 +466,27 @@ func (c *Client) GetAppConfig(ctx context.Context) (*AppConfig, error) {
 	return cached, nil
 }
 
-// hostOf returns the host of a region: an override, the application's map, or
+// hostOf returns the host of a region: an override (RegionHosts; BaseURL for the publishable
+// key's region), the discovery document, the application's map, or
 // https://<region>.auth.foxlogin.app.
 func (c *Client) hostOf(ctx context.Context, region string) string {
 	r := strings.ToUpper(strings.TrimSpace(region))
 	if h, ok := c.hostOverrides[r]; ok {
 		return h
 	}
+	if reg, ok := c.discovery.get(ctx, c.httpClient).Regions[r]; ok && reg.Host != "" {
+		return reg.Host
+	}
+	if r == c.entryRegion {
+		// The application's map is read from this host: it cannot name it.
+		return builtinRegionHost(r)
+	}
 	if cfg, err := c.GetAppConfig(ctx); err == nil && cfg.Regions != nil {
 		if h := cfg.Regions.Hosts[r]; h != "" {
 			return strings.TrimRight(h, "/")
 		}
 	}
-	return "https://" + strings.ToLower(r) + ".auth.foxlogin.app"
+	return builtinRegionHost(r)
 }
 
 // RegionForCountry returns the region a country's users are stored in ("EU", "TR", ...), from
@@ -438,14 +543,14 @@ func (c *Client) locate(ctx context.Context, k string, body map[string]any) (str
 		if errors.As(err, &fe) && (fe.Code == "rate_limited" || fe.Code == "invalid_publishable_key") {
 			return "", err
 		}
-		return c.baseURL, nil
+		return c.entryHost(ctx), nil
 	}
 	host, ok := c.hostOverrides[strings.ToUpper(r.Region)]
 	if !ok {
 		host = strings.TrimRight(r.Host, "/")
 	}
 	if host == "" {
-		return c.baseURL, nil
+		return c.entryHost(ctx), nil
 	}
 	c.routeMu.Lock()
 	c.emailHosts[k] = host
@@ -462,7 +567,7 @@ func (c *Client) sessionHost(ctx context.Context) string {
 	s := c.session
 	c.mu.Unlock()
 	if s == nil {
-		return c.baseURL
+		return c.entryHost(ctx)
 	}
 	if s.Host != "" && s.HostRegion != "" {
 		return s.Host
@@ -472,14 +577,7 @@ func (c *Client) sessionHost(ctx context.Context) string {
 		if s.Host != "" {
 			return s.Host
 		}
-		return c.baseURL
-	}
-	if h, ok := c.hostOverrides[region]; ok {
-		return h
-	}
-	// The entry region's host is the base URL.
-	if region == c.entryRegion {
-		return c.baseURL
+		return c.entryHost(ctx)
 	}
 	return c.hostOf(ctx, region)
 }
@@ -530,7 +628,19 @@ func rgnOfToken(token string) string {
 // atAccountHost performs a call after sign-in at the account's host. It follows one
 // 409 wrong_region and remembers the host it names.
 func (c *Client) atAccountHost(ctx context.Context, method, path string, headers map[string]string, body, out any) error {
-	err := doRequest(ctx, c.httpClient, method, c.sessionHost(ctx)+path, headers, body, out)
+	return c.accountCall(ctx, method, path, headers, body, out, true)
+}
+
+// accountCall is atAccountHost; typed is true for a typed method's built-in path (looked up in
+// the discovery document) and false for a path already taken from it (Request).
+func (c *Client) accountCall(ctx context.Context, method, path string, headers map[string]string, body, out any, typed bool) error {
+	do := func(host string) error {
+		if typed {
+			return c.send(ctx, method, host, path, headers, body, out)
+		}
+		return doRequest(ctx, c.httpClient, method, host+path, headers, body, out)
+	}
+	err := do(c.sessionHost(ctx))
 	next := c.wrongRegionHost(err)
 	if err == nil || next == "" {
 		return err
@@ -554,7 +664,7 @@ func (c *Client) atAccountHost(ctx context.Context, method, path string, headers
 			_ = c.storage.Set(ctx, c.storageKey, string(raw))
 		}
 	}
-	return doRequest(ctx, c.httpClient, method, next+path, headers, body, out)
+	return do(next)
 }
 
 // CheckAvailabilityInput is the payload for CheckAvailability.
@@ -608,7 +718,7 @@ func (c *Client) GoogleSignInURL(in GoogleSignInURLInput) string {
 	if in.Country != "" {
 		q.Set("country", in.Country)
 	}
-	return c.baseURL + "/v1/oauth/google/start?" + q.Encode()
+	return relocate(c.discovery.current(), c.entryHostNow()+"/v1/oauth/google/start?"+q.Encode())
 }
 
 // ExchangeGoogleCode exchanges the fox_code query parameter on the redirect URI for a session,
@@ -627,7 +737,7 @@ func (c *Client) ExchangeGoogleCode(ctx context.Context, code string) (*SignInRe
 // the fox_region query parameter of the redirect URI ("eu", "tr"). An empty region uses the
 // entry host.
 func (c *Client) ExchangeGoogleCodeInRegion(ctx context.Context, code, region string) (*SignInResult, error) {
-	host := c.baseURL
+	host := c.entryHost(ctx)
 	if region != "" {
 		host = c.hostOf(ctx, region)
 	}
@@ -721,7 +831,7 @@ func (c *Client) CompleteGoogleSignUp(ctx context.Context, in CompleteGoogleSign
 	if in.Profile != nil {
 		body["profile"] = in.Profile
 	}
-	return c.completeSignIn(ctx, c.baseURL, "/v1/client/oauth/complete", body)
+	return c.completeSignIn(ctx, c.entryHost(ctx), "/v1/client/oauth/complete", body)
 }
 
 func invalidPhone() *Error {
@@ -753,7 +863,7 @@ type IPCheckResult struct {
 // ip_country_not_allowed (403). Called from a backend, the IP is the backend's.
 func (c *Client) CheckIP(ctx context.Context) (*IPCheckResult, error) {
 	var out IPCheckResult
-	if err := doRequest(ctx, c.httpClient, http.MethodGet, c.baseURL+"/v1/client/ip", map[string]string{
+	if err := c.send(ctx, http.MethodGet, c.entryHost(ctx), "/v1/client/ip", map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 	}, nil, &out); err != nil {
 		return nil, err
@@ -951,7 +1061,7 @@ func (c *Client) VerifyMfa(ctx context.Context, in VerifyMfaInput) (*User, error
 	host := c.mfaHosts[in.MFAToken]
 	c.routeMu.Unlock()
 	if host == "" {
-		host = c.baseURL
+		host = c.entryHost(ctx)
 	}
 	var s Session
 	body := map[string]any{"mfa_token": in.MFAToken, "code": in.Code}
@@ -1057,7 +1167,7 @@ func (c *Client) mfaCall(ctx context.Context, path string, body map[string]any, 
 		host := c.mfaHosts[mfaToken]
 		c.routeMu.Unlock()
 		if host == "" {
-			host = c.baseURL
+			host = c.entryHost(ctx)
 		}
 		return c.postTo(ctx, host, path, body, out)
 	}
@@ -1082,7 +1192,7 @@ func (c *Client) takeMfaHost(mfaToken string) string {
 	host := c.mfaHosts[mfaToken]
 	delete(c.mfaHosts, mfaToken)
 	if host == "" {
-		host = c.baseURL
+		host = c.entryHostNow()
 	}
 	return host
 }

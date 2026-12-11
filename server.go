@@ -275,19 +275,81 @@ func (j *JWKSKeySource) fetchLocked(ctx context.Context) error {
 
 var defaultKeySources sync.Map // url (string) -> *JWKSKeySource
 
-func defaultKeySourceFor(url string) *JWKSKeySource {
-	if existing, ok := defaultKeySources.Load(url); ok {
+func defaultKeySourceFor(url string, client *http.Client) *JWKSKeySource {
+	key := fmt.Sprintf("%p|%s", client, url)
+	if existing, ok := defaultKeySources.Load(key); ok {
 		return existing.(*JWKSKeySource)
 	}
 	ks := NewJWKSKeySource(url)
-	actual, _ := defaultKeySources.LoadOrStore(url, ks)
+	ks.HTTPClient = client
+	actual, _ := defaultKeySources.LoadOrStore(key, ks)
 	return actual.(*JWKSKeySource)
+}
+
+// discoveryKeys serves keys from every key set the discovery document lists (jwks_uris), and
+// sets the issuer to the document's. An unknown kid reads the document again first, so a
+// region added later verifies without an update. A key set that cannot be read is skipped.
+type discoveryKeys struct {
+	d      *discovery
+	client *http.Client
+	issuer *string
+	fixed  bool
+}
+
+func (k *discoveryKeys) PublicKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+	return ed25519Of(k.VerificationKey(ctx, kid))
+}
+
+func (k *discoveryKeys) find(ctx context.Context, doc DiscoveryDocument, kid string) (*VerificationKey, error) {
+	if !k.fixed {
+		*k.issuer = doc.Issuer
+	}
+	urls := doc.JWKSURIs
+	if len(urls) == 0 {
+		urls = []string{DefaultJWKSURL}
+	}
+	var firstErr error
+	for _, u := range urls {
+		key, err := defaultKeySourceFor(u, k.client).VerificationKey(ctx, kid)
+		if err == nil {
+			return key, nil
+		}
+		if fe, ok := err.(*Error); ok && fe.Code == "jwks_fetch_failed" && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, unknownKid(kid)
+}
+
+func (k *discoveryKeys) VerificationKey(ctx context.Context, kid string) (*VerificationKey, error) {
+	key, err := k.find(ctx, k.d.get(ctx, k.client), kid)
+	if err == nil {
+		return key, nil
+	}
+	k.d.refreshIfOlder(ctx, k.client, jwksRefetchCooldown)
+	return k.find(ctx, k.d.current(), kid)
 }
 
 // VerifyOptions configures VerifyToken.
 type VerifyOptions struct {
-	// JWKSURL overrides DefaultJWKSURL. Ignored when Keys is set.
+	// JWKSURL is one key set to use instead of the discovery document's jwks_uris. Ignored
+	// when Keys is set.
 	JWKSURL string
+	// Issuer is the iss tokens must carry. Default: the discovery document's issuer; with
+	// JWKSURL or Keys (no document is read), Issuer ("https://api.foxlogin.app").
+	Issuer string
+	// DiscoveryURL is where the discovery document is read from. Default
+	// https://api.foxlogin.app.
+	DiscoveryURL string
+	// AllowedHosts lets the discovery document name hosts outside foxlogin.app (see
+	// ClientOptions.AllowedHosts).
+	AllowedHosts []string
+	// HTTPClient reads the discovery document and the key sets. Defaults to
+	// http.DefaultClient.
+	HTTPClient *http.Client
 	// ApplicationID, when set, rejects tokens whose "app" claim does not match (error code
 	// "wrong_application").
 	ApplicationID string
@@ -316,12 +378,16 @@ func invalidToken(format string, args ...any) *Error {
 // *Error (status 401, code "invalid_token" or "wrong_application").
 func VerifyToken(ctx context.Context, token string, opts VerifyOptions) (*SessionClaims, error) {
 	keys := opts.Keys
+	issuer := opts.Issuer
+	if keys == nil && opts.JWKSURL != "" {
+		keys = defaultKeySourceFor(opts.JWKSURL, opts.HTTPClient)
+	}
 	if keys == nil {
-		url := opts.JWKSURL
-		if url == "" {
-			url = DefaultJWKSURL
-		}
-		keys = defaultKeySourceFor(url)
+		// The key set of every region the discovery document lists, and its issuer.
+		keys = &discoveryKeys{d: sharedDiscovery(opts.HTTPClient, opts.DiscoveryURL, opts.AllowedHosts), client: opts.HTTPClient, issuer: &issuer, fixed: opts.Issuer != ""}
+	}
+	if issuer == "" {
+		issuer = Issuer
 	}
 
 	parts := strings.Split(token, ".")
@@ -378,7 +444,7 @@ func VerifyToken(ctx context.Context, token string, opts VerifyOptions) (*Sessio
 
 	claims := &SessionClaims{}
 	validation := []jwt.ParserOption{
-		jwt.WithIssuer(Issuer),
+		jwt.WithIssuer(issuer),
 		jwt.WithLeeway(60 * time.Second),
 		jwt.WithExpirationRequired(),
 	}

@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-// AdminManagementBaseURL is the default host for the management API.
+// AdminManagementBaseURL is the built-in Management API host, used until the discovery
+// document (its management_api) has been read.
 const AdminManagementBaseURL = Issuer
 
 // Application is a Fox Login application (tenant project) as returned by the management API.
@@ -50,8 +51,15 @@ type AdminOptions struct {
 	// SecretKey is the same as APIKey and reads well with FOXLOGIN_SECRET_KEY. When both are
 	// set, SecretKey wins.
 	SecretKey string
-	// BaseURL overrides the management API host. Used for tests and self-hosting.
+	// BaseURL pins the Management API host (the discovery document's management_api
+	// otherwise) and is where the document is read from. Used for tests and self-hosting.
 	BaseURL string
+	// DiscoveryURL is where the discovery document is read from (a host, or the full URL of
+	// the document). Default: BaseURL, else https://api.foxlogin.app.
+	DiscoveryURL string
+	// AllowedHosts lets the discovery document name hosts outside foxlogin.app (see
+	// ClientOptions.AllowedHosts).
+	AllowedHosts []string
 	// HTTPClient is the HTTP client used for requests. Defaults to http.DefaultClient.
 	HTTPClient *http.Client
 }
@@ -60,7 +68,9 @@ type AdminOptions struct {
 // secret key ("sk_live_...", one application) or an organization API key ("fk_live_...", all
 // applications). Use it only on the server.
 type AdminClient struct {
+	// base is BaseURL; "" means the discovery document's management_api.
 	base       string
+	discovery  *discovery
 	key        string
 	httpClient *http.Client
 
@@ -85,18 +95,26 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 		}
 	}
 
-	base := opts.BaseURL
-	if base == "" {
-		base = AdminManagementBaseURL
+	base := strings.TrimRight(opts.BaseURL, "/")
+	discoveryBase := opts.DiscoveryURL
+	if discoveryBase == "" {
+		discoveryBase = base
 	}
-	base = strings.TrimRight(base, "/")
+	if discoveryBase == "" {
+		discoveryBase = DefaultDiscoveryBaseURL
+	}
 
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
 
-	c := &AdminClient{base: base, key: key, httpClient: httpClient}
+	c := &AdminClient{
+		base:       base,
+		key:        key,
+		httpClient: httpClient,
+		discovery:  newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL}, opts.AllowedHosts), nil),
+	}
 	c.Applications = ApplicationsService{c: c}
 	c.Users = UsersService{c: c}
 	c.Invitations = InvitationsService{c: c}
@@ -104,10 +122,54 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 	return c, nil
 }
 
+// call performs a typed method's call: path is its built-in path under /v1; the operation's
+// method, path and host come from the discovery document.
 func (c *AdminClient) call(ctx context.Context, method, path string, body, out any) error {
-	return doRequest(ctx, c.httpClient, method, c.base+"/v1"+path, map[string]string{
+	doc := c.discovery.get(ctx, c.httpClient)
+	m, p := resolve(doc, method, "/v1"+path)
+	return doRequest(ctx, c.httpClient, m, c.host(doc)+p, map[string]string{
 		"Authorization": "Bearer " + c.key,
 	}, body, out)
+}
+
+func (c *AdminClient) host(doc DiscoveryDocument) string {
+	if c.base != "" {
+		return c.base
+	}
+	return doc.ManagementAPI
+}
+
+// GetDiscovery returns the discovery document in use (see Client.GetDiscovery).
+func (c *AdminClient) GetDiscovery(ctx context.Context) DiscoveryDocument {
+	return c.discovery.get(ctx, c.httpClient)
+}
+
+// Request sends any Management API operation of the discovery document by its name
+// (operationId in the API reference), also one newer than this package, with the key as
+// Bearer, and decodes the answer into out (which may be nil):
+//
+//	err := admin.Request(ctx, "users.sessions.revoke_all", foxlogin.RequestOptions{
+//		Params: map[string]string{"app_id": "app_…", "user_id": "usr_…"},
+//	}, nil)
+//
+// {name} placeholders of the path come from opts.Params (URL-encoded). An end-user operation
+// fails with wrong_server.
+func (c *AdminClient) Request(ctx context.Context, operation string, opts RequestOptions, out any) error {
+	doc := c.discovery.get(ctx, c.httpClient)
+	op, err := operationOf(doc, operation)
+	if err != nil {
+		return err
+	}
+	if op.Server != "management" {
+		return &Error{Status: 0, Code: "wrong_server", Message: fmt.Sprintf("%q is not a Management API operation (server %q).", operation, op.Server), Details: map[string]any{"server": op.Server}}
+	}
+	path, err := fillPath(op, opts.Params, opts.Query)
+	if err != nil {
+		return err
+	}
+	return doRequest(ctx, c.httpClient, op.Method, c.host(doc)+path, map[string]string{
+		"Authorization": "Bearer " + c.key,
+	}, opts.Body, out)
 }
 
 // ApplicationsService is AdminClient.Applications.

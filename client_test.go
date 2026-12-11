@@ -256,6 +256,10 @@ func TestErrorsCarryCodeStatusAndRetryAfter(t *testing.T) {
 func TestPasswordlessAndResetCallsHitTheRightPathsAndStoreTheSession(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == foxlogin.DiscoveryPath { // a server without discovery: the built-ins
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/client/locate" && r.URL.Path != "/v1/client/app" { // routing lookups
 			paths = append(paths, r.URL.Path)
 		}
@@ -387,6 +391,10 @@ func TestGoogleStartURLCodeExchangeCountryStepAndAppConfig(t *testing.T) {
 	var bodies []map[string]any
 	var methods, headers []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == foxlogin.DiscoveryPath { // a server without discovery: the built-ins
+			http.NotFound(w, r)
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies = append(bodies, body)

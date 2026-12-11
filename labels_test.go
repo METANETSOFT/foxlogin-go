@@ -114,6 +114,10 @@ func TestLabelsAreBuiltAndRefused(t *testing.T) {
 func TestAdminSendsBothLabelShapes(t *testing.T) {
 	var bodies []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == foxlogin.DiscoveryPath { // a server without discovery: the built-ins
+			http.NotFound(w, r)
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies = append(bodies, body)
