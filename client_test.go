@@ -26,7 +26,7 @@ func testUser() foxlogin.User {
 		Name:          nil,
 		Country:       "DE",
 		Status:        "active",
-		Labels:        map[string]string{},
+		Labels:        foxlogin.Labels{},
 		CreatedAt:     "2026-12-02T00:00:00Z",
 		LastSignInAt:  nil,
 	}

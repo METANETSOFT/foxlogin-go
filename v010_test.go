@@ -1132,14 +1132,14 @@ func TestAdminBatchPasskeysInvitationsAndProviders(t *testing.T) {
 
 	// Only the given fields are sent: the server refuses unknown and null fields.
 	one, err := admin.Invitations.Create(ctx, "app_1", foxlogin.CreateInvitationInput{Email: "new@b.com", Country: "DE"})
-	if err != nil || one.ID != "inv_1" || one.Status != "pending" || one.Labels["team"] != "a" {
+	if err != nil || one.ID != "inv_1" || one.Status != "pending" || one.Labels["team"].String() != "a" {
 		t.Fatalf("Create = %+v, %v", one, err)
 	}
 	if got := at("/invitations"); len(got.Body) != 2 || got.Body["email"] != "new@b.com" || got.Body["country"] != "DE" {
 		t.Fatalf("create body = %+v", got.Body)
 	}
 	if _, err := admin.Invitations.Create(ctx, "app_1", foxlogin.CreateInvitationInput{Email: "new@b.com", Country: "DE", Name: "Ece",
-		Labels: map[string]string{"team": "a"}, RedirectURL: "https://app.example/join", ExpiresInDays: 7, InviterName: "Ali", Profile: map[string]any{"username": "ece"}}); err != nil {
+		Labels: foxlogin.Labels{"team": foxlogin.Label("a")}, RedirectURL: "https://app.example/join", ExpiresInDays: 7, InviterName: "Ali", Profile: map[string]any{"username": "ece"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := at("/invitations"); len(got.Body) != 8 || got.Body["expires_in_days"] != float64(7) || got.Body["redirect_url"] != "https://app.example/join" || got.Body["inviter_name"] != "Ali" {

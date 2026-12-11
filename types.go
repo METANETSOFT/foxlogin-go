@@ -2,16 +2,16 @@ package foxlogin
 
 // User is a Fox Login end user as returned by the client and admin APIs.
 type User struct {
-	ID            string            `json:"id"`
-	Region        string            `json:"region"`
-	Email         string            `json:"email"`
-	EmailVerified bool              `json:"email_verified"`
-	Name          *string           `json:"name"`
-	Country       string            `json:"country"`
-	Status        string            `json:"status"`
-	Labels        map[string]string `json:"labels"`
-	CreatedAt     string            `json:"created_at"`
-	LastSignInAt  *string           `json:"last_sign_in_at"`
+	ID            string  `json:"id"`
+	Region        string  `json:"region"`
+	Email         string  `json:"email"`
+	EmailVerified bool    `json:"email_verified"`
+	Name          *string `json:"name"`
+	Country       string  `json:"country"`
+	Status        string  `json:"status"`
+	Labels        Labels  `json:"labels"`
+	CreatedAt     string  `json:"created_at"`
+	LastSignInAt  *string `json:"last_sign_in_at"`
 	// Profile holds the values of the application's user fields (username, phone, custom
 	// fields...). Nil when the user has none.
 	Profile map[string]any `json:"profile,omitempty"`
@@ -123,14 +123,14 @@ type InvitationInfo struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"application"`
-	Email       string            `json:"email"`
-	Country     string            `json:"country"`
-	Name        *string           `json:"name"`
-	Profile     map[string]any    `json:"profile"`
-	InviterName *string           `json:"inviter_name"`
-	Labels      map[string]string `json:"labels"`
-	RedirectURL *string           `json:"redirect_url"`
-	ExpiresAt   string            `json:"expires_at"`
+	Email       string         `json:"email"`
+	Country     string         `json:"country"`
+	Name        *string        `json:"name"`
+	Profile     map[string]any `json:"profile"`
+	InviterName *string        `json:"inviter_name"`
+	Labels      Labels         `json:"labels"`
+	RedirectURL *string        `json:"redirect_url"`
+	ExpiresAt   string         `json:"expires_at"`
 	// Password.Allowed: password sign-in is on. Password.Required: the account needs one.
 	Password struct {
 		Allowed  bool `json:"allowed"`
@@ -145,24 +145,24 @@ type InvitationInfo struct {
 // UserInvitation is an invitation for a person to become a user of an application
 // (management API).
 type UserInvitation struct {
-	ID          string            `json:"id"`
-	Region      string            `json:"region"`
-	Email       string            `json:"email"`
-	Country     string            `json:"country"`
-	Name        *string           `json:"name"`
-	Labels      map[string]string `json:"labels"`
-	Profile     map[string]any    `json:"profile"`
-	RedirectURL *string           `json:"redirect_url"`
-	InviterName *string           `json:"inviter_name"`
-	InvitedBy   *string           `json:"invited_by"`
-	Status      string            `json:"status"` // "pending", "accepted", "revoked" or "expired"
-	CreatedAt   string            `json:"created_at"`
-	ExpiresAt   string            `json:"expires_at"`
-	SentAt      *string           `json:"sent_at"`
-	SendCount   int               `json:"send_count"`
-	AcceptedAt  *string           `json:"accepted_at"`
-	RevokedAt   *string           `json:"revoked_at"`
-	UserID      *string           `json:"user_id"`
+	ID          string         `json:"id"`
+	Region      string         `json:"region"`
+	Email       string         `json:"email"`
+	Country     string         `json:"country"`
+	Name        *string        `json:"name"`
+	Labels      Labels         `json:"labels"`
+	Profile     map[string]any `json:"profile"`
+	RedirectURL *string        `json:"redirect_url"`
+	InviterName *string        `json:"inviter_name"`
+	InvitedBy   *string        `json:"invited_by"`
+	Status      string         `json:"status"` // "pending", "accepted", "revoked" or "expired"
+	CreatedAt   string         `json:"created_at"`
+	ExpiresAt   string         `json:"expires_at"`
+	SentAt      *string        `json:"sent_at"`
+	SendCount   int            `json:"send_count"`
+	AcceptedAt  *string        `json:"accepted_at"`
+	RevokedAt   *string        `json:"revoked_at"`
+	UserID      *string        `json:"user_id"`
 }
 
 // Provider is a social login provider of an application (management API). Secrets are never

@@ -170,7 +170,7 @@ type CreateUserInput struct {
 	Email         string
 	Country       string
 	Name          string // optional
-	Labels        map[string]string
+	Labels        Labels // each value: Label("a") or LabelList("a", "b")
 	Password      string // optional
 	EmailVerified bool
 }
@@ -180,7 +180,7 @@ type CreateUserInput struct {
 func (s UsersService) Create(ctx context.Context, appID string, in CreateUserInput) (*User, error) {
 	labels := in.Labels
 	if labels == nil {
-		labels = map[string]string{}
+		labels = Labels{}
 	}
 	var out User
 	err := s.c.call(ctx, http.MethodPost, fmt.Sprintf("/applications/%s/users", url.PathEscape(appID)), map[string]any{
@@ -267,7 +267,7 @@ type CreateInvitationInput struct {
 	Country string
 	Name    string
 	Profile map[string]any
-	Labels  map[string]string
+	Labels  Labels
 	// RedirectURL is the page of yours the invitation link opens; it gets the "fit_…" token.
 	RedirectURL   string
 	ExpiresInDays int
@@ -300,7 +300,7 @@ func (s InvitationsService) Create(ctx context.Context, appID string, in CreateI
 type BulkInvitationsInput struct {
 	Emails        []string
 	Country       string
-	Labels        map[string]string
+	Labels        Labels // each value: Label("a") or LabelList("a", "b")
 	RedirectURL   string
 	ExpiresInDays int
 	InviterName   string

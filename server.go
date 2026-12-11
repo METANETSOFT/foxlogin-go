@@ -23,10 +23,10 @@ const DefaultJWKSURL = Issuer + "/.well-known/jwks.json"
 
 // SessionClaims are the claims carried by a Fox Login access token.
 type SessionClaims struct {
-	Region        string            `json:"rgn"`
-	ApplicationID string            `json:"app"`
-	SessionID     string            `json:"sid"`
-	Labels        map[string]string `json:"labels"`
+	Region        string `json:"rgn"`
+	ApplicationID string `json:"app"`
+	SessionID     string `json:"sid"`
+	Labels        Labels `json:"labels"`
 	// AMR says how the user authenticated in this session: "pwd", "otp", "sms", "google",
 	// "passkey", "totp", "recovery", "mfa", ... Empty on tokens from older servers.
 	AMR []string `json:"amr,omitempty"`

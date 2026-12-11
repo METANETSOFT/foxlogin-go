@@ -45,6 +45,17 @@ service yet. Brings the Go SDK up to the JavaScript SDK 0.10.0-beta.1.
 - `VerifyToken` now also refuses a token without a `kid` or without `sub` (Fox Login never
   issued such tokens). The error for a provider sign-in that did not finish no longer says
   "Google". Every other existing call and result is unchanged.
+### Changed (breaking)
+
+- **Labels are a string or a list of strings.** New `Labels` (`map[string]LabelValue`) and
+  `LabelValue`, built with `Label("a")` or `LabelList("a", "b")` and read with `Value()`,
+  `Values()`, `Has()`, `IsList()`, `String()`; `StringLabels(map[string]string)` converts an old
+  map. `User.Labels`, `InvitationInfo.Labels`, `UserInvitation.Labels`, `SessionClaims.Labels`,
+  `CreateUserInput.Labels`, `CreateInvitationInput.Labels` and `BulkInvitationsInput.Labels`
+  were `map[string]string` and are now `Labels`. Before, decoding a user, an invitation or a
+  token with a list-valued label (a label group with selection "multiple") returned an error.
+  Migration: `Labels: foxlogin.StringLabels(m)` or `foxlogin.Labels{"k": foxlogin.Label("v")}`
+  to write, `u.Labels["k"].String()` to read.
 
 ## [0.9.0] - 2026-12-04
 
