@@ -15,6 +15,60 @@ go get github.com/METANETSOFT/foxlogin-go
 
 Requires Go 1.22+.
 
+## Two entry points: frontend and server
+
+The SDK has two sides, so you (and an AI agent) see at the import which side code is for:
+
+| Import | For | Main type |
+|---|---|---|
+| `github.com/METANETSOFT/foxlogin-go/frontend` | browser, mobile, desktop, CLI, a backend acting for one end user; **publishable** key (`pk_live_…`) | `frontend.FoxLoginFrontend` (`frontend.New`) |
+| `github.com/METANETSOFT/foxlogin-go/server` | backend only; **secret** key (`sk_live_…`) or organization key (`fk_live_…`) | `server.FoxLoginServer` (`server.New`; `AdminClient` / `NewAdminClient` are its earlier names) and `server.VerifyToken` |
+
+`FoxLoginFrontend` is the core: configuration, sign-up (in one call and in steps), password and
+email-code sign-in, password reset, the second sign-in step with a code (`VerifyMfa`), tokens
+and refresh, profile, sign-out, locating a user's region and the discovery document. Every
+other feature is its own package of functions that take the core client. A program that does
+not import a feature package does not link it (`go list -deps` of a program that imports only
+`frontend` lists no feature package, no `server` and neither JWT library):
+
+| Feature package | What | Functions |
+|---|---|---|
+| `frontend/social` | Google, Microsoft, GitHub, Apple; the social return page | `OAuthSignInURL`, `GoogleSignInURL`, `HandleRedirect`, `ExchangeGoogleCodeInRegion`, `CompleteGoogleSignUp` |
+| `frontend/magiclink` | sign-in links by email | `Send`, `SignIn`, `HandleRedirect` |
+| `frontend/passkeys` | passkeys (WebAuthn) | `StartRegistration`, `FinishRegistration`, `List`, `Rename`, `Delete`, `StartSignIn`, `FinishSignIn`, `StartMfa`, `FinishMfa` |
+| `frontend/mfa` | authenticator app, SMS second factor, step-up | `SetupTotp`, `EnableTotp`, `DisableTotp`, `SendSignInSmsCode`, `SetupSms`, `EnableSms`, `SendSmsCode`, `RemoveSms`, `StepUp` |
+| `frontend/sms` | sign-in with an SMS code | `SendCode`, `SignIn` |
+| `frontend/hosted` | the hosted sign-in pages | `SignInURL`, `ExchangeCode`, `HandleRedirect`, `SignOutURL` |
+| `frontend/invitations` | invitation links | `Lookup`, `Accept` |
+
+`social.HandleRedirect` handles social returns only and `magiclink.HandleRedirect` magic-link
+returns only; the all-in-one `Client.HandleRedirect` handles both.
+
+```go
+import (
+	"github.com/METANETSOFT/foxlogin-go/frontend"
+	"github.com/METANETSOFT/foxlogin-go/frontend/passkeys" // only if you use passkeys
+)
+
+fox, err := frontend.New(frontend.Options{PublishableKey: "pk_live_eu_abc123"})
+res, err := fox.SignIn(ctx, frontend.SignInInput{Email: "a@b.com", Password: "s3cret!"})
+keys, err := passkeys.List(ctx, fox)
+```
+
+```go
+import "github.com/METANETSOFT/foxlogin-go/server"
+
+srv, err := server.New(server.Options{SecretKey: os.Getenv("FOXLOGIN_SECRET_KEY")})
+user, err := srv.Users.Get(ctx, "app_…", "usr_eu_…")
+claims, err := server.VerifyToken(ctx, accessToken, server.VerifyOptions{ApplicationID: "app_…"})
+```
+
+The all-in-one package `github.com/METANETSOFT/foxlogin-go` stays: `foxlogin.Client` is the
+frontend core with every feature as a method (it links every feature), and every earlier name
+(`NewClient`, `NewAdminClient`, `VerifyToken`, the input types, ...) is the same type or
+function as in `frontend`, `frontend/<feature>` or `server`. The examples below use it; each
+method names its feature package in its documentation.
+
 ## Client quick start
 
 Use the client part wherever your users sign in — a backend session handler, a desktop app, a

@@ -1,4 +1,4 @@
-package foxlogin
+package server
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/METANETSOFT/foxlogin-go/internal/core"
 )
 
 // AdminManagementBaseURL is the built-in Management API host, used until the discovery
@@ -39,14 +41,8 @@ type Application struct {
 	SignIn map[string]any `json:"sign_in,omitempty"`
 }
 
-// CountryRestriction limits which countries may sign up to an application.
-type CountryRestriction struct {
-	Mode      string   `json:"mode"` // "all" or "only_listed"
-	Countries []string `json:"countries"`
-}
-
-// AdminOptions configures an AdminClient.
-type AdminOptions struct {
+// Options configures a FoxLoginServer. AdminOptions is the same type under its earlier name.
+type Options struct {
 	// APIKey is a secret key ("sk_live_...") for one application, or an organization API key
 	// ("fk_live_...") for all applications. Creating applications needs an organization key.
 	// Keep it on the server; never ship it to a client.
@@ -62,19 +58,20 @@ type AdminOptions struct {
 	// the document). Default: BaseURL, else FOXLOGIN_BASE_URL, else https://api.foxlogin.app.
 	DiscoveryURL string
 	// AllowedHosts lets the discovery document name hosts outside foxlogin.app (see
-	// ClientOptions.AllowedHosts).
+	// frontend.Options.AllowedHosts).
 	AllowedHosts []string
 	// HTTPClient is the HTTP client used for requests. Defaults to http.DefaultClient.
 	HTTPClient *http.Client
 }
 
-// AdminClient is the management API client: applications and users, authenticated with a
+// FoxLoginServer is the Management API client: applications and users, authenticated with a
 // secret key ("sk_live_...", one application) or an organization API key ("fk_live_...", all
-// applications). Use it only on the server.
-type AdminClient struct {
+// applications). Use it only on the server. AdminClient is the same type under its earlier
+// name.
+type FoxLoginServer struct {
 	// base is BaseURL; "" means the discovery document's management_api.
 	base       string
-	discovery  *discovery
+	discovery  *core.Discovery
 	key        string
 	httpClient *http.Client
 
@@ -86,9 +83,9 @@ type AdminClient struct {
 	Organization OrganizationService
 }
 
-// NewAdminClient creates the management API client. It returns an *Error with code
-// "invalid_api_key" if the key starts with neither "sk_" nor "fk_".
-func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
+// New creates the Management API client. It returns an *Error with code "invalid_api_key" if
+// the key starts with neither "sk_" nor "fk_".
+func New(opts Options) (*FoxLoginServer, error) {
 	key := opts.APIKey
 	if opts.SecretKey != "" {
 		key = opts.SecretKey
@@ -106,7 +103,7 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 	// neither BaseURL nor DiscoveryURL is given.
 	env := ""
 	if base == "" && opts.DiscoveryURL == "" {
-		env = EnvBaseURL()
+		env = core.EnvBaseURL()
 		base = env
 	}
 	discoveryBase := opts.DiscoveryURL
@@ -122,11 +119,11 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 		httpClient = http.DefaultClient
 	}
 
-	c := &AdminClient{
+	c := &FoxLoginServer{
 		base:       base,
 		key:        key,
 		httpClient: httpClient,
-		discovery:  newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL, env}, opts.AllowedHosts), nil),
+		discovery:  core.NewDiscovery(discoveryBase, core.NewHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL, env}, opts.AllowedHosts), nil),
 	}
 	c.Applications = ApplicationsService{c: c}
 	c.Users = UsersService{c: c}
@@ -139,56 +136,56 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 
 // call performs a typed method's call: path is its built-in path under /v1; the operation's
 // method, path and host come from the discovery document.
-func (c *AdminClient) call(ctx context.Context, method, path string, body, out any) error {
-	doc := c.discovery.get(ctx, c.httpClient)
-	m, p := resolve(doc, method, "/v1"+path)
-	return doRequest(ctx, c.httpClient, m, c.host(doc)+p, map[string]string{
+func (c *FoxLoginServer) call(ctx context.Context, method, path string, body, out any) error {
+	doc := c.discovery.Get(ctx, c.httpClient)
+	m, p := core.Resolve(doc, method, "/v1"+path)
+	return core.DoRequest(ctx, c.httpClient, m, c.host(doc)+p, map[string]string{
 		"Authorization": "Bearer " + c.key,
 	}, body, out)
 }
 
-func (c *AdminClient) host(doc DiscoveryDocument) string {
+func (c *FoxLoginServer) host(doc DiscoveryDocument) string {
 	if c.base != "" {
 		return c.base
 	}
 	return doc.ManagementAPI
 }
 
-// GetDiscovery returns the discovery document in use (see Client.GetDiscovery).
-func (c *AdminClient) GetDiscovery(ctx context.Context) DiscoveryDocument {
-	return c.discovery.get(ctx, c.httpClient)
+// GetDiscovery returns the discovery document in use (see frontend.FoxLoginFrontend.GetDiscovery).
+func (c *FoxLoginServer) GetDiscovery(ctx context.Context) DiscoveryDocument {
+	return c.discovery.Get(ctx, c.httpClient)
 }
 
 // Request sends any Management API operation of the discovery document by its name
 // (operationId in the API reference), also one newer than this package, with the key as
 // Bearer, and decodes the answer into out (which may be nil):
 //
-//	err := admin.Request(ctx, "users.sessions.revoke_all", foxlogin.RequestOptions{
+//	err := srv.Request(ctx, "users.sessions.revoke_all", server.RequestOptions{
 //		Params: map[string]string{"app_id": "app_…", "user_id": "usr_…"},
 //	}, nil)
 //
 // {name} placeholders of the path come from opts.Params (URL-encoded). An end-user operation
 // fails with wrong_server.
-func (c *AdminClient) Request(ctx context.Context, operation string, opts RequestOptions, out any) error {
-	doc := c.discovery.get(ctx, c.httpClient)
-	op, err := operationOf(doc, operation)
+func (c *FoxLoginServer) Request(ctx context.Context, operation string, opts RequestOptions, out any) error {
+	doc := c.discovery.Get(ctx, c.httpClient)
+	op, err := core.OperationOf(doc, operation)
 	if err != nil {
 		return err
 	}
 	if op.Server != "management" {
 		return &Error{Status: 0, Code: "wrong_server", Message: fmt.Sprintf("%q is not a Management API operation (server %q).", operation, op.Server), Details: map[string]any{"server": op.Server}}
 	}
-	path, err := fillPath(op, opts.Params, opts.Query)
+	path, err := core.FillPath(op, opts.Params, opts.Query)
 	if err != nil {
 		return err
 	}
-	return doRequest(ctx, c.httpClient, op.Method, c.host(doc)+path, map[string]string{
+	return core.DoRequest(ctx, c.httpClient, op.Method, c.host(doc)+path, map[string]string{
 		"Authorization": "Bearer " + c.key,
 	}, opts.Body, out)
 }
 
-// ApplicationsService is AdminClient.Applications.
-type ApplicationsService struct{ c *AdminClient }
+// ApplicationsService is FoxLoginServer.Applications.
+type ApplicationsService struct{ c *FoxLoginServer }
 
 // CreateApplicationInput is the payload for ApplicationsService.Create.
 type CreateApplicationInput struct {
@@ -212,11 +209,11 @@ func (s ApplicationsService) Create(ctx context.Context, in CreateApplicationInp
 	body := map[string]any{
 		"name":                in.Name,
 		"region":              in.Region,
-		"sector":              nullableString(in.Sector),
+		"sector":              core.NullableString(in.Sector),
 		"user_countries":      userCountries,
 		"country_restriction": in.CountryRestriction,
 	}
-	setIf(body, "token_alg", in.TokenAlg)
+	core.SetIf(body, "token_alg", in.TokenAlg)
 	if err := s.c.call(ctx, http.MethodPost, "/applications", body, &out); err != nil {
 		return nil, err
 	}
@@ -262,7 +259,7 @@ type UpdateApplicationInput struct {
 // Update changes an application's settings (PATCH /v1/applications/{appId}).
 func (s ApplicationsService) Update(ctx context.Context, appID string, in UpdateApplicationInput) (*Application, error) {
 	body := map[string]any{}
-	setIf(body, "name", in.Name)
+	core.SetIf(body, "name", in.Name)
 	if in.SignIn != nil {
 		signIn := map[string]any{}
 		if in.SignIn.Username != nil {
@@ -277,8 +274,8 @@ func (s ApplicationsService) Update(ctx context.Context, appID string, in Update
 	return &out, nil
 }
 
-// TokensService is AdminClient.Tokens.
-type TokensService struct{ c *AdminClient }
+// TokensService is FoxLoginServer.Tokens.
+type TokensService struct{ c *FoxLoginServer }
 
 // TokenVerification is the answer of TokensService.Verify.
 type TokenVerification struct {
@@ -305,9 +302,9 @@ func (s TokensService) Verify(ctx context.Context, appID, token string) (*TokenV
 	return &out, nil
 }
 
-// OrganizationService is AdminClient.Organization: calls about the organization of an
+// OrganizationService is FoxLoginServer.Organization: calls about the organization of an
 // organization API key ("fk_live_...").
-type OrganizationService struct{ c *AdminClient }
+type OrganizationService struct{ c *FoxLoginServer }
 
 // ClaimLink is the answer of OrganizationService.ClaimLink.
 type ClaimLink struct {
@@ -326,8 +323,8 @@ func (s OrganizationService) ClaimLink(ctx context.Context) (*ClaimLink, error) 
 	return &out, nil
 }
 
-// UsersService is AdminClient.Users.
-type UsersService struct{ c *AdminClient }
+// UsersService is FoxLoginServer.Users.
+type UsersService struct{ c *FoxLoginServer }
 
 // CreateUserInput is the payload for UsersService.Create.
 type CreateUserInput struct {
@@ -350,9 +347,9 @@ func (s UsersService) Create(ctx context.Context, appID string, in CreateUserInp
 	err := s.c.call(ctx, http.MethodPost, fmt.Sprintf("/applications/%s/users", url.PathEscape(appID)), map[string]any{
 		"email":          in.Email,
 		"country":        in.Country,
-		"name":           nullableString(in.Name),
+		"name":           core.NullableString(in.Name),
 		"labels":         labels,
-		"password":       nullableString(in.Password),
+		"password":       core.NullableString(in.Password),
 		"email_verified": in.EmailVerified,
 	}, &out)
 	if err != nil {
@@ -412,17 +409,9 @@ func appPath(appID string) string {
 	return "/applications/" + url.PathEscape(appID)
 }
 
-// setIf adds key to body when the value is not the zero value. The invitation endpoints
-// refuse unknown and null fields, so only what was given is sent.
-func setIf(body map[string]any, key, value string) {
-	if value != "" {
-		body[key] = value
-	}
-}
-
-// InvitationsService is AdminClient.Invitations: invitations for people to become users of an
+// InvitationsService is FoxLoginServer.Invitations: invitations for people to become users of an
 // application.
-type InvitationsService struct{ c *AdminClient }
+type InvitationsService struct{ c *FoxLoginServer }
 
 // CreateInvitationInput is the payload for InvitationsService.Create. Only Email and Country
 // are required.
@@ -441,18 +430,18 @@ type CreateInvitationInput struct {
 // Create invites one person; Fox Login emails the link.
 func (s InvitationsService) Create(ctx context.Context, appID string, in CreateInvitationInput) (*UserInvitation, error) {
 	body := map[string]any{"email": in.Email, "country": in.Country}
-	setIf(body, "name", in.Name)
+	core.SetIf(body, "name", in.Name)
 	if in.Profile != nil {
 		body["profile"] = in.Profile
 	}
 	if in.Labels != nil {
 		body["labels"] = in.Labels
 	}
-	setIf(body, "redirect_url", in.RedirectURL)
+	core.SetIf(body, "redirect_url", in.RedirectURL)
 	if in.ExpiresInDays > 0 {
 		body["expires_in_days"] = in.ExpiresInDays
 	}
-	setIf(body, "inviter_name", in.InviterName)
+	core.SetIf(body, "inviter_name", in.InviterName)
 	var out UserInvitation
 	if err := s.c.call(ctx, http.MethodPost, appPath(appID)+"/invitations", body, &out); err != nil {
 		return nil, err
@@ -500,11 +489,11 @@ func (s InvitationsService) Bulk(ctx context.Context, appID string, in BulkInvit
 	if in.Labels != nil {
 		body["labels"] = in.Labels
 	}
-	setIf(body, "redirect_url", in.RedirectURL)
+	core.SetIf(body, "redirect_url", in.RedirectURL)
 	if in.ExpiresInDays > 0 {
 		body["expires_in_days"] = in.ExpiresInDays
 	}
-	setIf(body, "inviter_name", in.InviterName)
+	core.SetIf(body, "inviter_name", in.InviterName)
 	var out BulkInvitationsResult
 	if err := s.c.call(ctx, http.MethodPost, appPath(appID)+"/invitations/bulk", body, &out); err != nil {
 		return nil, err
@@ -578,9 +567,9 @@ func (s InvitationsService) Resend(ctx context.Context, appID, invitationID stri
 	return s.one(ctx, http.MethodPost, appID, invitationID, "/resend")
 }
 
-// ProvidersService is AdminClient.Providers: the social login providers of an application
+// ProvidersService is FoxLoginServer.Providers: the social login providers of an application
 // ("google", "microsoft", "github", "apple").
-type ProvidersService struct{ c *AdminClient }
+type ProvidersService struct{ c *FoxLoginServer }
 
 // List lists the providers and their state.
 func (s ProvidersService) List(ctx context.Context, appID string) ([]Provider, error) {
@@ -628,15 +617,15 @@ func (s ProvidersService) Update(ctx context.Context, appID, provider string, in
 	if in.Enabled != nil {
 		body["enabled"] = *in.Enabled
 	}
-	setIf(body, "mode", in.Mode)
+	core.SetIf(body, "mode", in.Mode)
 	if c := in.Credentials; c != nil {
 		creds := map[string]any{}
-		setIf(creds, "client_id", c.ClientID)
-		setIf(creds, "client_secret", c.ClientSecret)
-		setIf(creds, "services_id", c.ServicesID)
-		setIf(creds, "team_id", c.TeamID)
-		setIf(creds, "key_id", c.KeyID)
-		setIf(creds, "private_key", c.PrivateKey)
+		core.SetIf(creds, "client_id", c.ClientID)
+		core.SetIf(creds, "client_secret", c.ClientSecret)
+		core.SetIf(creds, "services_id", c.ServicesID)
+		core.SetIf(creds, "team_id", c.TeamID)
+		core.SetIf(creds, "key_id", c.KeyID)
+		core.SetIf(creds, "private_key", c.PrivateKey)
 		body["credentials"] = creds
 	}
 	var out Provider

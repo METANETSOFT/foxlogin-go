@@ -1,4 +1,4 @@
-package foxlogin
+package core
 
 import (
 	"bytes"

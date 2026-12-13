@@ -1,4 +1,4 @@
-package foxlogin
+package core
 
 import (
 	"context"
@@ -163,7 +163,7 @@ var builtinOperations = map[string]DiscoveryOperation{
 	"users.passkeys.list":                {Method: "GET", Path: "/v1/applications/{app_id}/users/{user_id}/passkeys", Server: "management"},
 }
 
-func builtinRegionHost(region string) string {
+func BuiltinRegionHost(region string) string {
 	return "https://" + strings.ToLower(region) + ".auth.foxlogin.app"
 }
 
@@ -186,16 +186,16 @@ func builtinDiscovery() DiscoveryDocument {
 	}
 }
 
-// hostPolicy is the host check: https on foxlogin.app or a name under it; or a host the
+// HostPolicy is the host check: https on foxlogin.app or a name under it; or a host the
 // developer trusted (AllowedHosts, the host of a custom BaseURL / DiscoveryURL), which may use
 // http only on localhost, 127.0.0.1 and ::1.
-type hostPolicy struct {
+type HostPolicy struct {
 	hostnames []string
 	origins   []string
 }
 
-func newHostPolicy(explicit []string, allowed []string) hostPolicy {
-	var p hostPolicy
+func NewHostPolicy(explicit []string, allowed []string) HostPolicy {
+	var p HostPolicy
 	for _, e := range explicit {
 		if e == "" {
 			continue
@@ -239,7 +239,7 @@ func originOf(raw string) string {
 	return u.Scheme + "://" + host
 }
 
-func (p hostPolicy) allows(raw string) bool {
+func (p HostPolicy) allows(raw string) bool {
 	if raw == "" {
 		return false
 	}
@@ -283,7 +283,7 @@ func (p hostPolicy) allows(raw string) bool {
 // checkDiscovery returns the document, normalized, when this SDK can use it: version 1, every
 // host passing the host check, the fields it needs present. A malformed operation entry is
 // skipped (the built-in one, if any, is used for it).
-func checkDiscovery(raw []byte, policy hostPolicy) (*DiscoveryDocument, bool) {
+func checkDiscovery(raw []byte, policy HostPolicy) (*DiscoveryDocument, bool) {
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return nil, false
@@ -394,9 +394,9 @@ func discoveryURLOf(base string) string {
 	return b + DiscoveryPath
 }
 
-// operationOf returns an operation: from the document, else the built-in table, else an
+// OperationOf returns an operation: from the document, else the built-in table, else an
 // *Error with code "unknown_operation".
-func operationOf(doc DiscoveryDocument, name string) (DiscoveryOperation, error) {
+func OperationOf(doc DiscoveryDocument, name string) (DiscoveryOperation, error) {
 	if op, ok := doc.Operations[name]; ok {
 		return op, nil
 	}
@@ -408,9 +408,9 @@ func operationOf(doc DiscoveryDocument, name string) (DiscoveryOperation, error)
 
 var placeholderRe = regexp.MustCompile(`\{([^}]+)\}`)
 
-// fillPath fills the {name} placeholders of an operation's path from params (URL-encoded) and
+// FillPath fills the {name} placeholders of an operation's path from params (URL-encoded) and
 // appends the query.
-func fillPath(op DiscoveryOperation, params map[string]string, query url.Values) (string, error) {
+func FillPath(op DiscoveryOperation, params map[string]string, query url.Values) (string, error) {
 	var missing string
 	path := placeholderRe.ReplaceAllStringFunc(op.Path, func(m string) string {
 		name := m[1 : len(m)-1]
@@ -466,10 +466,10 @@ var reverseOperations = func() []reverseEntry {
 	return out
 }()
 
-// resolve returns where a typed method's call goes: the built-in operation its method and path
+// Resolve returns where a typed method's call goes: the built-in operation its method and path
 // are, looked up in the document (method, path re-filled with the same, already encoded,
 // values, query kept). A path that is no built-in operation is sent as it is.
-func resolve(doc DiscoveryDocument, method, path string) (string, string) {
+func Resolve(doc DiscoveryDocument, method, path string) (string, string) {
 	bare, query, hasQuery := strings.Cut(path, "?")
 	for _, e := range reverseOperations {
 		if e.method != strings.ToUpper(method) {
@@ -479,7 +479,7 @@ func resolve(doc DiscoveryDocument, method, path string) (string, string) {
 		if m == nil {
 			continue
 		}
-		op, err := operationOf(doc, e.name)
+		op, err := OperationOf(doc, e.name)
 		if err != nil {
 			return method, path
 		}
@@ -509,14 +509,14 @@ func resolve(doc DiscoveryDocument, method, path string) (string, string) {
 	return method, path
 }
 
-// relocate returns a URL a builder made with a built-in path, with the document's path (pages
+// Relocate returns a URL a builder made with a built-in path, with the document's path (pages
 // the browser opens: GET).
-func relocate(doc DiscoveryDocument, raw string) string {
+func Relocate(doc DiscoveryDocument, raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw
 	}
-	_, path := resolve(doc, http.MethodGet, u.EscapedPath())
+	_, path := Resolve(doc, http.MethodGet, u.EscapedPath())
 	out := u.Scheme + "://" + u.Host + path
 	if u.RawQuery != "" {
 		out += "?" + u.RawQuery
@@ -531,12 +531,12 @@ type discoveryCopy struct {
 	MaxAge    time.Duration     `json:"max_age"`
 }
 
-// discovery reads the document on first use and keeps it: in memory, and in the client's
+// Discovery reads the document on first use and keeps it: in memory, and in the client's
 // session storage when one is given. Fresh for max-age; after that calls use the copy while it
 // is revalidated in the background with If-None-Match (304 keeps it). It never fails a call.
-type discovery struct {
+type Discovery struct {
 	url      string
-	policy   hostPolicy
+	policy   HostPolicy
 	store    SessionStorage
 	storeKey string
 	now      func() time.Time
@@ -551,13 +551,13 @@ type discovery struct {
 	bgWG     sync.WaitGroup
 }
 
-func newDiscovery(base string, policy hostPolicy, store SessionStorage) *discovery {
+func NewDiscovery(base string, policy HostPolicy, store SessionStorage) *Discovery {
 	u := discoveryURLOf(base)
-	return &discovery{url: u, policy: policy, store: store, storeKey: "foxlogin:discovery:" + u, now: time.Now}
+	return &Discovery{url: u, policy: policy, store: store, storeKey: "foxlogin:discovery:" + u, now: time.Now}
 }
 
-// current returns the document without waiting: the last good copy, else the built-ins.
-func (d *discovery) current() DiscoveryDocument {
+// Current returns the document without waiting: the last good copy, else the built-ins.
+func (d *Discovery) Current() DiscoveryDocument {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.copy != nil {
@@ -566,11 +566,11 @@ func (d *discovery) current() DiscoveryDocument {
 	return builtinDiscovery()
 }
 
-func (d *discovery) mayRetryLocked() bool {
+func (d *Discovery) mayRetryLocked() bool {
 	return d.failedAt.IsZero() || d.now().Sub(d.failedAt) >= discoveryRetryAfterFailure
 }
 
-func (d *discovery) restore(ctx context.Context) {
+func (d *Discovery) restore(ctx context.Context) {
 	d.mu.Lock()
 	if d.restored || d.store == nil {
 		d.restored = true
@@ -603,8 +603,8 @@ func (d *discovery) restore(ctx context.Context) {
 	d.mu.Unlock()
 }
 
-// get returns the document to use now, reading it first when there is no copy.
-func (d *discovery) get(ctx context.Context, client *http.Client) DiscoveryDocument {
+// Get returns the document to use now, reading it first when there is no copy.
+func (d *Discovery) Get(ctx context.Context, client *http.Client) DiscoveryDocument {
 	d.restore(ctx)
 	d.mu.Lock()
 	switch {
@@ -628,12 +628,12 @@ func (d *discovery) get(ctx context.Context, client *http.Client) DiscoveryDocum
 	default:
 		d.mu.Unlock()
 	}
-	return d.current()
+	return d.Current()
 }
 
-// refreshIfOlder reads the document again unless the copy is younger than d (an unknown key id
+// RefreshIfOlder reads the document again unless the copy is younger than d (an unknown key id
 // must not make every bad token read the document).
-func (d *discovery) refreshIfOlder(ctx context.Context, client *http.Client, age time.Duration) {
+func (d *Discovery) RefreshIfOlder(ctx context.Context, client *http.Client, age time.Duration) {
 	d.mu.Lock()
 	due := (d.copy == nil || d.now().Sub(d.copy.FetchedAt) >= age) && d.mayRetryLocked()
 	d.mu.Unlock()
@@ -642,11 +642,11 @@ func (d *discovery) refreshIfOlder(ctx context.Context, client *http.Client, age
 	}
 }
 
-// wait waits for a background revalidation (tests).
-func (d *discovery) wait() { d.bgWG.Wait() }
+// Wait waits for a background revalidation (tests).
+func (d *Discovery) Wait() { d.bgWG.Wait() }
 
 // refresh reads (or revalidates) the document now. It never fails.
-func (d *discovery) refresh(ctx context.Context, client *http.Client) {
+func (d *Discovery) refresh(ctx context.Context, client *http.Client) {
 	d.refreshMu.Lock()
 	defer d.refreshMu.Unlock()
 	if client == nil {
@@ -716,11 +716,11 @@ func (d *discovery) refresh(ctx context.Context, client *http.Client) {
 	}
 }
 
-var sharedDiscoveries sync.Map // key -> *discovery
+var sharedDiscoveries sync.Map // key -> *Discovery
 
-// sharedDiscovery returns one discovery client per HTTP client, address and options for the
+// SharedDiscovery returns one discovery client per HTTP client, address and options for the
 // server side (memory only): every VerifyToken with the same options shares the copy.
-func sharedDiscovery(client *http.Client, discoveryURL string, allowed []string) *discovery {
+func SharedDiscovery(client *http.Client, discoveryURL string, allowed []string) *Discovery {
 	target := discoveryURL
 	// Explicit option wins; then FOXLOGIN_BASE_URL; then the built-in host.
 	env := ""
@@ -733,11 +733,11 @@ func sharedDiscovery(client *http.Client, discoveryURL string, allowed []string)
 	}
 	key := fmt.Sprintf("%p|%s|%s", client, target, strings.Join(allowed, ","))
 	if d, ok := sharedDiscoveries.Load(key); ok {
-		return d.(*discovery)
+		return d.(*Discovery)
 	}
-	d := newDiscovery(target, newHostPolicy([]string{discoveryURL, env}, allowed), nil)
+	d := NewDiscovery(target, NewHostPolicy([]string{discoveryURL, env}, allowed), nil)
 	actual, _ := sharedDiscoveries.LoadOrStore(key, d)
-	return actual.(*discovery)
+	return actual.(*Discovery)
 }
 
 // RequestOptions are the values of an operation sent with Client.Request or
@@ -752,4 +752,18 @@ type RequestOptions struct {
 	// Region sends a Client call to that region's host instead of the signed-in account's
 	// (ignored by AdminClient).
 	Region string
+}
+
+// SetClock replaces the clock of the document cache (tests of max-age and revalidation).
+func (d *Discovery) SetClock(now func() time.Time) { d.now = now }
+
+// Age makes the kept copy look read d earlier (tests).
+func (d *Discovery) Age(by time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.copy != nil {
+		next := *d.copy
+		next.FetchedAt = next.FetchedAt.Add(-by)
+		d.copy = &next
+	}
 }

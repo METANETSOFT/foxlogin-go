@@ -6,6 +6,19 @@ All notable changes to this project are documented in this file.
 
 SDK contract 0.11: username sign-in, server-side token verification, claim links.
 
+- **Frontend and server entry points.** `github.com/METANETSOFT/foxlogin-go/frontend`
+  (`FoxLoginFrontend`, `frontend.New`, `frontend.Options`): the core end-user client.
+  `github.com/METANETSOFT/foxlogin-go/server` (`FoxLoginServer`, `server.New`,
+  `server.Options`, `VerifyToken`): the Management API client and token verification;
+  `AdminClient`, `AdminOptions` and `NewAdminClient` stay as its earlier names. Social sign-in,
+  magic links, passkeys, 2FA setup and step-up, SMS sign-in, the hosted pages and invitations
+  are the packages `frontend/social`, `frontend/magiclink`, `frontend/passkeys`,
+  `frontend/mfa`, `frontend/sms`, `frontend/hosted` and `frontend/invitations`: functions that
+  take the core client, linked only when imported. `social.HandleRedirect` handles social
+  returns only and `magiclink.HandleRedirect` magic-link returns. The root package keeps every
+  name: `foxlogin.Client` embeds `*frontend.FoxLoginFrontend` and has every feature as a
+  method (its `HandleRedirect` handles both kinds of return); the other names are aliases of
+  the same types.
 - **`FOXLOGIN_BASE_URL` environment variable** (`BaseURLEnv`, `EnvBaseURL`): the deployment
   root (e.g. `https://api-staging.foxlogin.app`) where the discovery document is read, for
   `NewClient` (region hosts then come from the document), `NewAdminClient` (also the Management

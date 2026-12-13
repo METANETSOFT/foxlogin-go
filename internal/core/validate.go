@@ -1,4 +1,4 @@
-package foxlogin
+package core
 
 // Format checks that run before anything is sent. The API applies the same rules (and
 // decides), so these only give users a faster, clearer error.

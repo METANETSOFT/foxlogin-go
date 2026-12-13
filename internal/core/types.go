@@ -1,4 +1,4 @@
-package foxlogin
+package core
 
 // User is a Fox Login end user as returned by the client and admin APIs.
 type User struct {
@@ -181,4 +181,56 @@ type Provider struct {
 	Status      string  `json:"status"` // "ready" or "not_configured"
 	RedirectURL *string `json:"redirect_url"`
 	ShownName   *string `json:"shown_name"`
+}
+
+// SignUpResult is the result of a call that sends something and reveals nothing else:
+// {Status: "verification_sent"}, {Status: "code_sent"}, {Status: "link_sent"}, ...
+type SignUpResult struct {
+	Status string `json:"status"`
+}
+
+// SignInResult is the result of a sign-in-shaped call (SignIn, VerifySignUp, SignInWithCode,
+// ConfirmPasswordReset, SMS sign-in, the social calls). Status is one of:
+//
+//   - "signed_in": User is set and the session is stored.
+//   - "mfa_required": the account has two-factor authentication on (MFARequired true, MFAToken
+//     set, nothing stored). Ask for the 6-digit (or recovery) code, then call VerifyMfa.
+//   - "mfa_setup_required": the application requires 2FA and this user has none yet
+//     (MFASetupRequired true, MFAToken set, nothing stored). Show the QR code from
+//     mfa.SetupTotp with MFAToken, then mfa.EnableTotp with the same MFAToken signs in.
+type SignInResult struct {
+	Status           string
+	User             *User
+	MFARequired      bool
+	MFASetupRequired bool
+	MFAToken         string
+	// Factors lists the second factors the user can use ("totp", "sms", "passkey") when the
+	// server sends them with mfa_required / mfa_setup_required. Nil otherwise.
+	Factors []string
+}
+
+// RedirectResult is the result of handling a sign-in return page (social.HandleRedirect,
+// magiclink.HandleRedirect, foxlogin.Client.HandleRedirect). Status is one of:
+//
+//   - "signed_in", "mfa_required", "mfa_setup_required": the code was exchanged; SignIn holds
+//     the result (see SignInResult).
+//   - "country_required": a new user; ask for their country, then call
+//     social.CompleteGoogleSignUp with Ticket.
+//   - "profile_required": a new user and the application requires fields Google does not give
+//     (Fields, e.g. ["username", "phone"]). Ask for them, and for the country when Country is
+//     empty, then call social.CompleteGoogleSignUp with Ticket and Profile.
+type RedirectResult struct {
+	Status string
+	SignIn *SignInResult
+	Ticket string
+	// Fields are the required fields to ask for (profile_required).
+	Fields []string
+	// Country is the country the redirect carried (fox_country), or "" when there was none.
+	Country string
+}
+
+// CountryRestriction limits which countries may sign up to an application.
+type CountryRestriction struct {
+	Mode      string   `json:"mode"` // "all" or "only_listed"
+	Countries []string `json:"countries"`
 }

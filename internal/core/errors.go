@@ -1,4 +1,4 @@
-package foxlogin
+package core
 
 import (
 	"bytes"
@@ -52,10 +52,10 @@ type errorEnvelope struct {
 	} `json:"error"`
 }
 
-// doRequest performs a JSON HTTP request and decodes the response into out (which may be nil
+// DoRequest performs a JSON HTTP request and decodes the response into out (which may be nil
 // for calls with no response body, such as sign-out). It is shared by the client and admin
 // parts of the SDK.
-func doRequest(ctx context.Context, client *http.Client, method, url string, headers map[string]string, body any, out any) error {
+func DoRequest(ctx context.Context, client *http.Client, method, url string, headers map[string]string, body any, out any) error {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)

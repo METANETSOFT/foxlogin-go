@@ -1,4 +1,4 @@
-package foxlogin
+package server
 
 import (
 	"context"
@@ -11,15 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/METANETSOFT/foxlogin-go/internal/core"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
 	"github.com/golang-jwt/jwt/v5"
 )
-
-// Issuer is the issuer every Fox Login access token carries.
-const Issuer = "https://api.foxlogin.app"
-
-// DefaultJWKSURL is the default JSON Web Key Set endpoint used to verify tokens.
-const DefaultJWKSURL = Issuer + "/.well-known/jwks.json"
 
 // SessionClaims are the claims carried by a Fox Login access token.
 type SessionClaims struct {
@@ -290,7 +285,7 @@ func defaultKeySourceFor(url string, client *http.Client) *JWKSKeySource {
 // sets the issuer to the document's. An unknown kid reads the document again first, so a
 // region added later verifies without an update. A key set that cannot be read is skipped.
 type discoveryKeys struct {
-	d      *discovery
+	d      *core.Discovery
 	client *http.Client
 	issuer *string
 	fixed  bool
@@ -325,12 +320,12 @@ func (k *discoveryKeys) find(ctx context.Context, doc DiscoveryDocument, kid str
 }
 
 func (k *discoveryKeys) VerificationKey(ctx context.Context, kid string) (*VerificationKey, error) {
-	key, err := k.find(ctx, k.d.get(ctx, k.client), kid)
+	key, err := k.find(ctx, k.d.Get(ctx, k.client), kid)
 	if err == nil {
 		return key, nil
 	}
-	k.d.refreshIfOlder(ctx, k.client, jwksRefetchCooldown)
-	return k.find(ctx, k.d.current(), kid)
+	k.d.RefreshIfOlder(ctx, k.client, jwksRefetchCooldown)
+	return k.find(ctx, k.d.Current(), kid)
 }
 
 // VerifyOptions configures VerifyToken.
@@ -384,7 +379,7 @@ func VerifyToken(ctx context.Context, token string, opts VerifyOptions) (*Sessio
 	}
 	if keys == nil {
 		// The key set of every region the discovery document lists, and its issuer.
-		keys = &discoveryKeys{d: sharedDiscovery(opts.HTTPClient, opts.DiscoveryURL, opts.AllowedHosts), client: opts.HTTPClient, issuer: &issuer, fixed: opts.Issuer != ""}
+		keys = &discoveryKeys{d: core.SharedDiscovery(opts.HTTPClient, opts.DiscoveryURL, opts.AllowedHosts), client: opts.HTTPClient, issuer: &issuer, fixed: opts.Issuer != ""}
 	}
 	if issuer == "" {
 		issuer = Issuer
