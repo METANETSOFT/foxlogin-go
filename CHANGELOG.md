@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+SDK contract 0.11: username sign-in, server-side token verification, claim links.
+
+- **Username sign-in.** `SignInInput.Identifier` sends `{identifier, password}`: the email, or
+  the username where the application's `sign_in.username` is on (`AppConfig.SignIn.Username`,
+  new). An identifier without `@` is located as a username (`POST /v1/client/locate
+  {"username"}`, cached) when that setting is on, else it goes to the entry host. `Email` keeps
+  working and still sends `email`.
+- **`Client.Locate`** (`LocateInput`, `LocateResult`): the region of a user by email, phone or
+  username.
+- **`AdminClient.Tokens.Verify`**: `POST /v1/applications/{appId}/tokens/verify` (scope
+  `users:read`), returns `TokenVerification` (`Valid`, `Alg`, `Claims`). Server only (refused
+  with `403 secret_key_in_browser` from a browser or app); local `VerifyToken` (EdDSA and
+  ML-DSA-44 via `github.com/cloudflare/circl`) stays the default.
+- **`CreateApplicationInput.TokenAlg`** (`token_alg`: `EdDSA` or `ML-DSA-44`), sent only when
+  set.
+- **`ApplicationsService.Update`** (`PATCH /v1/applications/{appId}`) with
+  `UpdateApplicationInput{Name, SignIn: &UpdateApplicationSignIn{Username}}`;
+  `Application.SignIn` holds the settings the API returns.
+- **`AdminClient.Organization.ClaimLink`**: `POST /v1/claim-link` (organization key) returns
+  the `claim_url` for an organization an AI agent opened over MCP.
+- Built-in operations `applications.tokens.verify`, `applications.update` and
+  `organization.claim_link` for discovery.
+- README: an AI agent can start with the MCP server at `https://api.foxlogin.app/mcp` (tool
+  `create_account`, no key).
+
 ## [0.11.0-beta.1] - 2026-12-11
 
 Pre-release (tag `v0.11.0-beta.1`): SDK contract 0.11, hosts and paths come from the

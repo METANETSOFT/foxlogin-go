@@ -1,7 +1,11 @@
 # foxlogin-go
 
 Go SDK for [Fox Login](https://foxlogin.app): end-user sign-up/sign-in sessions, server-side
-token verification, and a management (admin) API client.
+token verification, and a management (admin) API client. Follows SDK contract 0.11.
+
+An AI agent can start without a key: the MCP server at `https://api.foxlogin.app/mcp` has the
+tool `create_account`, which opens an organization; a person claims it later (see
+`admin.Organization.ClaimLink`).
 
 ## Install
 
@@ -70,6 +74,25 @@ result, err = client.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInpu
 	Email: "a@b.com", Code: "654321", Password: "new-s3cret!",
 })
 ```
+
+### Sign in with a username
+
+When the application's `sign_in.username` is on (`cfg.SignIn.Username` from `GetAppConfig`),
+password sign-in also takes the username. Pass what the user typed as `Identifier`; `Email`
+keeps working as before.
+
+```go
+cfg, _ := client.GetAppConfig(ctx)
+if cfg.SignIn.Username {
+	// label the field "Email or username"
+}
+result, err := client.SignIn(ctx, foxlogin.SignInInput{Identifier: typed, Password: password})
+```
+
+An identifier without `@` is located as a username (`POST /v1/client/locate {"username"}`,
+also `client.Locate(ctx, foxlogin.LocateInput{Username: "ece_k"})`) so the sign-in goes to the
+user's region. A wrong or unknown username answers like a wrong password
+(`401 invalid_credentials`).
 
 ### Where users are stored
 
@@ -398,8 +421,28 @@ org, err := foxlogin.NewAdminClient(foxlogin.AdminOptions{APIKey: os.Getenv("FOX
 if err != nil {
 	log.Fatal(err)
 }
-app, err := org.Applications.Create(ctx, foxlogin.CreateApplicationInput{Name: "Anka Market", Region: "TR"})
+app, err := org.Applications.Create(ctx, foxlogin.CreateApplicationInput{
+	Name: "Anka Market", Region: "TR",
+	TokenAlg: foxlogin.AlgMLDSA44, // optional; EdDSA by default
+})
+
+// Username sign-in needs the "username" user field on (400 username_field_off otherwise).
+on := true
+_, err = org.Applications.Update(ctx, app.ID, foxlogin.UpdateApplicationInput{
+	SignIn: &foxlogin.UpdateApplicationSignIn{Username: &on},
+})
+
+// For an organization an AI agent opened over MCP: a link for a person to claim it.
+// 409 already_claimed, 404 not_agent_account.
+link, err := org.Organization.ClaimLink(ctx) // link.ClaimURL
 ```
+
+`admin.Tokens.Verify(ctx, "app_123", token)` asks Fox Login to verify a token
+(`POST /v1/applications/{appId}/tokens/verify`, scope `users:read`; `Valid`, `Alg`, `Claims`,
+or a 401 error). It is a fallback for platforms that cannot verify an algorithm locally:
+`VerifyToken` above stays the default. Call it only from your server; Fox Login refuses it with
+`403 secret_key_in_browser` when the request comes from a browser or app (`Origin` or
+`Sec-Fetch-Site`). Like local verification it does not check whether the session was revoked.
 
 More of the Management API:
 
@@ -471,7 +514,9 @@ err = admin.Request(ctx, "users.sessions.revoke_all", foxlogin.RequestOptions{
 
 Every failing call returns a `*foxlogin.Error` (works with `errors.As`) carrying `Status`,
 `Code`, `Message`, `Retryable`, `RetryAfter` (seconds, from `Retry-After`), `Region` and
-`Details`.
+`Details`. Newer codes pass through as `Code` as they are, for example `username_field_off`,
+`required_after_users`, `secret_key_in_browser`, `already_claimed`, `not_agent_account`,
+`claim_not_found` and `agent_sign_ups_closed`.
 
 ## Testing
 

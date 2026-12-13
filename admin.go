@@ -34,6 +34,9 @@ type Application struct {
 	Passkeys      map[string]any `json:"passkeys,omitempty"`
 	Hosted        map[string]any `json:"hosted,omitempty"`
 	RedirectURLs  []string       `json:"redirect_urls,omitempty"`
+	// SignIn holds the sign-in settings as the API sends them (since contract 0.11 with
+	// "username"). Nil on older servers.
+	SignIn map[string]any `json:"sign_in,omitempty"`
 }
 
 // CountryRestriction limits which countries may sign up to an application.
@@ -78,6 +81,8 @@ type AdminClient struct {
 	Users        UsersService
 	Invitations  InvitationsService
 	Providers    ProvidersService
+	Tokens       TokensService
+	Organization OrganizationService
 }
 
 // NewAdminClient creates the management API client. It returns an *Error with code
@@ -119,6 +124,8 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 	c.Users = UsersService{c: c}
 	c.Invitations = InvitationsService{c: c}
 	c.Providers = ProvidersService{c: c}
+	c.Tokens = TokensService{c: c}
+	c.Organization = OrganizationService{c: c}
 	return c, nil
 }
 
@@ -182,6 +189,9 @@ type CreateApplicationInput struct {
 	Sector             string // optional
 	UserCountries      []string
 	CountryRestriction *CountryRestriction // optional
+	// TokenAlg is the signature algorithm of the session tokens: AlgEdDSA (the server's
+	// default) or AlgMLDSA44. Optional; sent only when set.
+	TokenAlg string
 }
 
 // Create creates a new application.
@@ -191,13 +201,15 @@ func (s ApplicationsService) Create(ctx context.Context, in CreateApplicationInp
 		userCountries = []string{}
 	}
 	var out Application
-	if err := s.c.call(ctx, http.MethodPost, "/applications", map[string]any{
+	body := map[string]any{
 		"name":                in.Name,
 		"region":              in.Region,
 		"sector":              nullableString(in.Sector),
 		"user_countries":      userCountries,
 		"country_restriction": in.CountryRestriction,
-	}, &out); err != nil {
+	}
+	setIf(body, "token_alg", in.TokenAlg)
+	if err := s.c.call(ctx, http.MethodPost, "/applications", body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -219,6 +231,88 @@ func (s ApplicationsService) List(ctx context.Context) ([]Application, error) {
 func (s ApplicationsService) Get(ctx context.Context, appID string) (*Application, error) {
 	var out Application
 	if err := s.c.call(ctx, http.MethodGet, "/applications/"+url.PathEscape(appID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateApplicationSignIn is the sign-in part of UpdateApplicationInput. Nil fields are left
+// as they are.
+type UpdateApplicationSignIn struct {
+	// Username lets password sign-in take the username (since contract 0.11). Turning it on
+	// needs the "username" user field on: 400 username_field_off otherwise.
+	Username *bool
+}
+
+// UpdateApplicationInput is the payload for ApplicationsService.Update. Empty / nil fields are
+// not sent and are left as they are.
+type UpdateApplicationInput struct {
+	Name   string
+	SignIn *UpdateApplicationSignIn
+}
+
+// Update changes an application's settings (PATCH /v1/applications/{appId}).
+func (s ApplicationsService) Update(ctx context.Context, appID string, in UpdateApplicationInput) (*Application, error) {
+	body := map[string]any{}
+	setIf(body, "name", in.Name)
+	if in.SignIn != nil {
+		signIn := map[string]any{}
+		if in.SignIn.Username != nil {
+			signIn["username"] = *in.SignIn.Username
+		}
+		body["sign_in"] = signIn
+	}
+	var out Application
+	if err := s.c.call(ctx, http.MethodPatch, appPath(appID), body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// TokensService is AdminClient.Tokens.
+type TokensService struct{ c *AdminClient }
+
+// TokenVerification is the answer of TokensService.Verify.
+type TokenVerification struct {
+	Valid bool   `json:"valid"`
+	Alg   string `json:"alg"`
+	// Claims are the token's claims as the API sends them.
+	Claims map[string]any `json:"claims"`
+}
+
+// Verify asks Fox Login to verify an access token of the application
+// (POST /v1/applications/{appId}/tokens/verify, scope users:read). An invalid token is an
+// *Error with Status 401.
+//
+// Server only: Fox Login refuses it with 403 secret_key_in_browser when the request carries
+// Origin or Sec-Fetch-Site, so never call it from a browser or app. It is a fallback for
+// platforms that cannot verify an algorithm locally; local VerifyToken (EdDSA and ML-DSA-44)
+// stays the default. Like local verification it does not check whether the session was
+// revoked.
+func (s TokensService) Verify(ctx context.Context, appID, token string) (*TokenVerification, error) {
+	var out TokenVerification
+	if err := s.c.call(ctx, http.MethodPost, appPath(appID)+"/tokens/verify", map[string]any{"token": token}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OrganizationService is AdminClient.Organization: calls about the organization of an
+// organization API key ("fk_live_...").
+type OrganizationService struct{ c *AdminClient }
+
+// ClaimLink is the answer of OrganizationService.ClaimLink.
+type ClaimLink struct {
+	// ClaimURL is the page where a person takes over the organization.
+	ClaimURL string `json:"claim_url"`
+}
+
+// ClaimLink returns a link for a person to claim an organization an AI agent opened over MCP
+// (POST /v1/claim-link, organization key only). Errors: 409 already_claimed,
+// 404 not_agent_account.
+func (s OrganizationService) ClaimLink(ctx context.Context) (*ClaimLink, error) {
+	var out ClaimLink
+	if err := s.c.call(ctx, http.MethodPost, "/claim-link", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

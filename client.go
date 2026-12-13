@@ -527,6 +527,57 @@ func (c *Client) hostForPhone(ctx context.Context, phone string) (string, error)
 	return c.locate(ctx, "phone:"+k, map[string]any{"phone": phone})
 }
 
+// hostForUsername returns the region host of the user with this username, like hostForEmail:
+// POST /v1/client/locate {"username"} once per username (case ignored), cached. Servers before
+// contract 0.11 do not locate usernames: the entry host then.
+func (c *Client) hostForUsername(ctx context.Context, username string) (string, error) {
+	u := strings.TrimSpace(username)
+	return c.locate(ctx, "username:"+strings.ToLower(u), map[string]any{"username": u})
+}
+
+// hostForIdentifier returns the host for a sign-in identifier: one with "@" is located as an
+// email; anything else as a username when the application's sign_in.username is on, else the
+// entry host.
+func (c *Client) hostForIdentifier(ctx context.Context, identifier string) (string, error) {
+	if strings.Contains(identifier, "@") {
+		return c.hostForEmail(ctx, identifier)
+	}
+	if cfg, err := c.GetAppConfig(ctx); err == nil && cfg.SignIn.Username {
+		return c.hostForUsername(ctx, identifier)
+	}
+	return c.entryHost(ctx), nil
+}
+
+// Locate returns the region of a user and its host, by exactly one of email, phone or username
+// (POST /v1/client/locate). Fox Login answers without telling whether the user exists.
+func (c *Client) Locate(ctx context.Context, in LocateInput) (*LocateResult, error) {
+	body := map[string]any{}
+	setIf(body, "email", in.Email)
+	setIf(body, "phone", in.Phone)
+	setIf(body, "username", strings.TrimSpace(in.Username))
+	if len(body) != 1 {
+		return nil, &Error{Status: 0, Code: "invalid_request", Message: "Give exactly one of Email, Phone or Username."}
+	}
+	var out LocateResult
+	if err := c.post(ctx, "/v1/client/locate", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// LocateInput is the payload for Locate: set exactly one field.
+type LocateInput struct {
+	Email    string
+	Phone    string
+	Username string // since contract 0.11
+}
+
+// LocateResult is the region of a user and the host of that region.
+type LocateResult struct {
+	Region string `json:"region"`
+	Host   string `json:"host"`
+}
+
 func (c *Client) locate(ctx context.Context, k string, body map[string]any) (string, error) {
 	c.routeMu.Lock()
 	known := c.emailHosts[k]
@@ -1025,16 +1076,31 @@ func (c *Client) VerifySignUp(ctx context.Context, in VerifySignUpInput) (*SignI
 	})
 }
 
-// SignInInput is the payload for SignIn.
+// SignInInput is the payload for SignIn. Set Email, or Identifier (since contract 0.11): the
+// email address, or the username where the application's sign_in.username is on (see
+// AppConfig.SignIn.Username). Identifier wins when both are set.
 type SignInInput struct {
-	Email    string
-	Password string
+	Email      string
+	Identifier string
+	Password   string
 }
 
 // SignIn authenticates a user, stores the session and returns the signed-in user; if the
 // account has two-factor authentication on, it returns a result with MFARequired set and stores
-// nothing — call VerifyMfa to finish signing in.
+// nothing — call VerifyMfa to finish signing in. With Identifier the body is
+// {identifier, password}; a wrong or unknown username answers like a wrong password
+// (401 invalid_credentials).
 func (c *Client) SignIn(ctx context.Context, in SignInInput) (*SignInResult, error) {
+	if id := strings.TrimSpace(in.Identifier); id != "" {
+		host, err := c.hostForIdentifier(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return c.completeSignIn(ctx, host, "/v1/client/sign_in", map[string]any{
+			"identifier": id,
+			"password":   in.Password,
+		})
+	}
 	host, err := c.hostForEmail(ctx, in.Email)
 	if err != nil {
 		return nil, err

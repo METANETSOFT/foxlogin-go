@@ -59,6 +59,9 @@ type AppConfig struct {
 		Password  bool `json:"password"`
 		EmailCode bool `json:"email_code"`
 		MagicLink bool `json:"magic_link,omitempty"`
+		// Username (since contract 0.11): password sign-in also takes the username as
+		// SignInInput.Identifier; show "Email or username" on the form.
+		Username bool `json:"username,omitempty"`
 	} `json:"sign_in"`
 	// SignUp.Mode is "public" or "invitation_only" (hide the sign-up form; people join with
 	// AcceptInvitation). Nil on older servers.
