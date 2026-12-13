@@ -4,6 +4,65 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+Flexible sign-in identifiers: email, phone number or username, email may be missing;
+sign-in requirements; identifier changes.
+
+### Breaking changes
+
+- **`User.Email` is `*string`** (`nil` for a user without an email). Use `user.EmailAddress()`
+  for the old `string` behaviour. `User` also gains `Phone *string`, `PhoneVerified`,
+  `Username *string`, `Identifiers []Identifier` and `Frozen`.
+- **`SignUp` no longer requires an email.** Give any of `Email`, `Phone`, `Username`; with none
+  it returns `missing_identifier` before sending. `password` is sent only when set. The answer
+  is `verification_sent` with `Channel` (`"email"` or `"phone"`), or, for a username alone,
+  `SignIn` with the sign-in outcome.
+- **Restricted token pairs are never stored.** A sign-in, sign-up or refresh that answers
+  `status: "requirements"` keeps the user signed out: `SignInResult.Status ==
+  "requirements"` (or a `403 requirements_pending` error from a refresh, which also clears the
+  stored session), the token held only in `PendingRequirements()`.
+- **`VerifyToken` refuses tokens with a non-empty `req` claim** with `403
+  requirements_pending` (`Error.Requirements()`).
+- **No labels at sign-up.** The server dropped `label_groups` and refuses labels at sign-up
+  (`labels_not_allowed`); this SDK never sent them. Set labels from your backend with the new
+  `UsersService.SetLabels`.
+- `CreateUserInput` sends `email` / `email_verified` only when `Email` is set, and refuses an
+  input with no email, phone or username (`missing_identifier`).
+
+### Added
+
+- `SignInInput.Identifier`, `SendSignInCodeInput.Identifier` / `SignInWithCodeInput.Identifier`
+  (`POST /v1/client/sign_in/code` and `/code/verify`), `StartPasswordResetInput.Identifier`,
+  `ConfirmPasswordResetInput.Identifier`, `LocateInput.Identifier`, `StartSignUp` /
+  `CheckSignUpCode` / `CompleteSignUp` with phone or identifier; phone identifiers are located
+  by phone. `IdentifierKind(typed, defaultCallingCode)` and `HostForIdentifier`.
+- `SignUpInput.Phone`, `SignUpInput.Username`, `VerifySignUpInput.Phone` / `Identifier`,
+  `SignUpAsGuest` (`POST /v1/client/sign_up/guest`).
+- `AppConfig.Identifiers` (`Email`, `Phone`, `Username` modes, `Guest`, `DefaultCallingCode`),
+  `AppConfig.SignIn.SMS`, `CustomField.OffSince`; field mode `"on"` is read as `"optional"`.
+- Requirements: `TokenPair.Status`, `Requirements`, `Details`, `RequirementsToken`;
+  `SignInResult.Requirements`, `RequirementDetails`, `RequirementsToken`, `RequirementsUser`;
+  `PendingRequirements()`, `CompleteRequirements` (`POST /v1/client/requirements/complete`).
+  Profile and identifier calls use the requirements token while pending. `mfa.EnableTotp` /
+  `EnableSms` report `RequirementsPending` instead of losing recovery codes.
+- Identifier changes: `ListIdentifiers`, `StartIdentifierChange`, `SubmitOldCode`,
+  `PasskeyOptionsForChange`, `SubmitFactor`, `ConfirmIdentifierChange`,
+  `ResendIdentifierChangeCode`, `CancelIdentifierChange`, `MakeIdentifierPrimary`,
+  `DisputeIdentifierChange`, `RestoreIdentifierDispute`.
+- `SessionClaims.PhoneNumber`, `PhoneNumberVerified`, `PreferredUsername`, `Req`.
+- Management API: `CreateUserInput.Phone`, `Username`, `PhoneVerified`, `Profile`;
+  `UsersService.List` (`ListUsersInput` filters incl. `EmailVerified` / `PhoneVerified` and
+  `key:value` labels), `SetLabels`, `ListIdentifiers`, `AddIdentifier`, `UpdateIdentifier`,
+  `DeleteIdentifier` (202 `approval_requested` → `ApprovalRequested()`), `Unfreeze`;
+  `FoxLoginServer.Links.Verify` (`POST /v1/links/verify`).
+- Error codes and `HasCode`: `requirements_pending`, `strong_factor_required` (`Factors()`),
+  `link_stale`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
+  `invalid_username`.
+- Discovery: built-in operations for the new client, user, identifier and link endpoints.
+
+### Earlier in this release
+
 SDK contract 0.11: username sign-in, server-side token verification, claim links.
 
 - **Frontend and server entry points.** `github.com/METANETSOFT/foxlogin-go/frontend`

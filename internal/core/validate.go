@@ -87,3 +87,49 @@ func IsValidUsername(username string) bool {
 func utf16Len(s string) int {
 	return len(utf16.Encode([]rune(s)))
 }
+
+// IdentifierKind reads what a single sign-in box holds, like Fox Login does: trimmed, with an
+// "@" it is an email address; without spaces, dashes, brackets and dots, a leading "+" and
+// digits make it a phone number; with the application's default calling code (e.g. "90"), a
+// national number of 6 or more digits (a leading 0 dropped, a leading 00 read as +) becomes
+// "+<code><number>"; anything else is a username. It returns the kind (IdentifierEmail,
+// IdentifierPhone or IdentifierUsername) and the value to send.
+//
+// Example:
+//
+//	foxlogin.IdentifierKind("ece@anka.com", "")      // "email", "ece@anka.com"
+//	foxlogin.IdentifierKind("+90 532 123 45 67", "") // "phone", "+905321234567"
+//	foxlogin.IdentifierKind("0532 123 45 67", "90")  // "phone", "+905321234567"
+//	foxlogin.IdentifierKind("ece_k", "")             // "username", "ece_k"
+func IdentifierKind(typed, defaultCallingCode string) (kind, value string) {
+	t := strings.TrimSpace(typed)
+	if strings.Contains(t, "@") {
+		return IdentifierEmail, t
+	}
+	compact := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '-', '(', ')', '.':
+			return -1
+		}
+		return r
+	}, t)
+	if rest, ok := strings.CutPrefix(compact, "+"); ok && rest != "" && allDigits(rest) {
+		return IdentifierPhone, compact
+	}
+	if defaultCallingCode != "" && len(compact) >= 6 && allDigits(compact) {
+		if intl, ok := strings.CutPrefix(compact, "00"); ok {
+			return IdentifierPhone, "+" + intl
+		}
+		return IdentifierPhone, "+" + defaultCallingCode + strings.TrimPrefix(compact, "0")
+	}
+	return IdentifierUsername, t
+}
+
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
+}

@@ -99,6 +99,9 @@ type FoxLoginFrontend struct {
 	session  *storedSession
 	loaded   bool
 	inflight *inflightRefresh
+	// pending is a sign-in that still has requirements (status "requirements"): its
+	// restricted token is kept here, never as the session.
+	pending *pendingRequirements
 
 	hostOverrides map[string]string
 	discovery     *core.Discovery
@@ -265,8 +268,13 @@ func (c *FoxLoginFrontend) ensureLoaded(ctx context.Context) error {
 	return nil
 }
 
-// save stores the session. An empty host keeps the host of the current session.
+// save stores the session. An empty host keeps the host of the current session. A restricted
+// pair (status "requirements") is never stored as the session: it is kept as the pending
+// requirements, a stored session is cleared, and an *Error requirements_pending is returned.
 func (c *FoxLoginFrontend) save(ctx context.Context, user User, t TokenPair, host string) error {
+	if t.Restricted() {
+		return c.holdRequirements(ctx, user, t, host)
+	}
 	sessionID := t.SessionID
 	hostRegion := ""
 	c.mu.Lock()
@@ -301,6 +309,7 @@ func (c *FoxLoginFrontend) save(ctx context.Context, user User, t TokenPair, hos
 	c.mu.Lock()
 	c.session = s
 	c.loaded = true
+	c.pending = nil
 	c.mu.Unlock()
 
 	c.emit(AuthState{SignedIn: true, User: &user})
@@ -510,17 +519,79 @@ func (c *FoxLoginFrontend) hostForUsername(ctx context.Context, username string)
 	return c.locate(ctx, "username:"+strings.ToLower(u), map[string]any{"username": u})
 }
 
-// hostForIdentifier returns the host for a sign-in identifier: one with "@" is located as an
-// email; anything else as a username when the application's sign_in.username is on, else the
-// entry host.
+// hostForIdentifier returns the host for a sign-in identifier, read like Fox Login reads the
+// sign-in box (IdentifierKind with the application's default calling code): an email or a
+// phone number is located as such; a username is located when the application takes
+// usernames (sign_in.username, or identifiers.username not off), else the entry host.
 func (c *FoxLoginFrontend) hostForIdentifier(ctx context.Context, identifier string) (string, error) {
-	if strings.Contains(identifier, "@") {
-		return c.hostForEmail(ctx, identifier)
+	cfg, cfgErr := c.GetAppConfig(ctx)
+	code := ""
+	if cfgErr == nil && cfg.Identifiers != nil && cfg.Identifiers.DefaultCallingCode != nil {
+		code = *cfg.Identifiers.DefaultCallingCode
 	}
-	if cfg, err := c.GetAppConfig(ctx); err == nil && cfg.SignIn.Username {
-		return c.hostForUsername(ctx, identifier)
+	kind, value := core.IdentifierKind(identifier, code)
+	switch kind {
+	case core.IdentifierEmail:
+		return c.hostForEmail(ctx, value)
+	case core.IdentifierPhone:
+		return c.hostForPhone(ctx, value)
+	}
+	if cfgErr == nil && (cfg.SignIn.Username || (cfg.Identifiers != nil && cfg.Identifiers.Username != "" && cfg.Identifiers.Username != core.FieldOff)) {
+		return c.hostForUsername(ctx, value)
 	}
 	return c.entryHost(ctx), nil
+}
+
+// HostForIdentifier returns the region host where a sign-in identifier (email, phone number
+// or username, as typed in the sign-in box) signs in. It asks Fox Login (POST
+// /v1/client/locate) once per value and caches the answer; Fox Login answers without telling
+// whether the user exists. Use it for your own calls to the end-user API before sign-in.
+func (c *FoxLoginFrontend) HostForIdentifier(ctx context.Context, identifier string) (string, error) {
+	return c.hostForIdentifier(ctx, strings.TrimSpace(identifier))
+}
+
+// hostForGiven returns the host of the one value given: email, phone, else identifier.
+func (c *FoxLoginFrontend) hostForGiven(ctx context.Context, email, phone, identifier string) (string, error) {
+	switch {
+	case email != "":
+		return c.hostForEmail(ctx, email)
+	case phone != "":
+		return c.hostForPhone(ctx, phone)
+	case strings.TrimSpace(identifier) != "":
+		return c.hostForIdentifier(ctx, strings.TrimSpace(identifier))
+	}
+	return c.entryHost(ctx), nil
+}
+
+// rememberHost keeps the host a code was sent from, for the value given.
+func (c *FoxLoginFrontend) rememberHost(host, email, phone, username string) {
+	c.routeMu.Lock()
+	defer c.routeMu.Unlock()
+	if email != "" {
+		c.emailHosts[strings.ToLower(strings.TrimSpace(email))] = host
+	}
+	if phone != "" {
+		k := strings.TrimSpace(phone)
+		if n, ok := core.NormalizePhone(phone); ok {
+			k = n
+		}
+		c.emailHosts["phone:"+k] = host
+	}
+	if u := strings.TrimSpace(username); u != "" {
+		c.emailHosts["username:"+strings.ToLower(u)] = host
+	}
+}
+
+// givenBody sets the one value given (email, phone, else identifier) in body.
+func givenBody(body map[string]any, email, phone, identifier string) {
+	switch {
+	case email != "":
+		body["email"] = email
+	case phone != "":
+		body["phone"] = phone
+	case strings.TrimSpace(identifier) != "":
+		body["identifier"] = strings.TrimSpace(identifier)
+	}
 }
 
 // Locate returns the region of a user and its host, by exactly one of email, phone or username
@@ -530,8 +601,9 @@ func (c *FoxLoginFrontend) Locate(ctx context.Context, in LocateInput) (*LocateR
 	core.SetIf(body, "email", in.Email)
 	core.SetIf(body, "phone", in.Phone)
 	core.SetIf(body, "username", strings.TrimSpace(in.Username))
+	core.SetIf(body, "identifier", strings.TrimSpace(in.Identifier))
 	if len(body) != 1 {
-		return nil, &Error{Status: 0, Code: "invalid_request", Message: "Give exactly one of Email, Phone or Username."}
+		return nil, &Error{Status: 0, Code: "invalid_request", Message: "Give exactly one of Email, Phone, Username or Identifier."}
 	}
 	var out LocateResult
 	if err := c.post(ctx, "/v1/client/locate", body, &out); err != nil {
@@ -545,6 +617,9 @@ type LocateInput struct {
 	Email    string
 	Phone    string
 	Username string // since contract 0.11
+	// Identifier is what the user typed in the sign-in box (email, phone or username); Fox
+	// Login reads it.
+	Identifier string
 }
 
 // LocateResult is the region of a user and the host of that region.
@@ -744,9 +819,15 @@ func (c *FoxLoginFrontend) CheckIP(ctx context.Context) (*IPCheckResult, error) 
 	return &out, nil
 }
 
-// SignUpInput is the payload for SignUp.
+// SignUpInput is the payload for SignUp. Give at least one of Email, Phone (E.164, e.g.
+// "+905321234567") and Username, as the application's identifier settings require (see
+// AppConfig.Identifiers). Users cannot choose labels at sign-up: label them from your backend
+// with server.UsersService.SetLabels.
 type SignUpInput struct {
 	Email    string
+	Phone    string
+	Username string
+	// Password is optional where the application allows sign-up without one.
 	Password string
 	// Country is an ISO 3166-1 alpha-2 code. Required.
 	Country string
@@ -755,68 +836,119 @@ type SignUpInput struct {
 	Profile map[string]any
 }
 
-// SignUp registers a new user. It always resolves to {Status: "verification_sent"}, including
-// when the email address already has an account, so sign-up cannot be used to enumerate
-// accounts.
+// checkIdentifiers refuses, before anything is sent, a malformed email, phone or username.
+func checkIdentifiers(email, phone, username string) error {
+	if email != "" && !core.IsValidEmail(email) {
+		return &Error{Status: 0, Code: core.CodeInvalidEmail, Message: "Enter a valid email address.", Details: map[string]any{"field": "email"}}
+	}
+	if phone != "" && !core.IsValidPhone(phone) {
+		return &Error{Status: 0, Code: core.CodeInvalidPhone, Message: "Enter the phone number with its country code, such as +905321234567.", Details: map[string]any{"field": "phone"}}
+	}
+	if username != "" && !core.IsValidUsername(username) {
+		return &Error{Status: 0, Code: core.CodeInvalidUsername, Message: "A username is 3 to 32 characters: letters, digits, _ . and -.", Details: map[string]any{"field": "username"}}
+	}
+	return nil
+}
+
+func missingIdentifier() *Error {
+	return &Error{Status: 0, Code: core.CodeMissingIdentifier, Message: "Give an email address, a phone number or a username."}
+}
+
+// SignUp registers a new user with an email address, a phone number and/or a username.
+//
+// With an email or a phone it resolves to {Status: "verification_sent", Channel: "email" or
+// "phone"} (the code goes to the email when both are given, else by SMS), including when the
+// value already has an account, so sign-up cannot be used to enumerate accounts; finish with
+// VerifySignUp. With only a username there is no code: the account is created at once and
+// the result carries SignIn (Status is SignIn.Status: "signed_in", "mfa_setup_required" or
+// "requirements").
 //
 // The user is stored in the region of Country (see RegionForCountry), so the request goes to
 // that region's host; if the server answers 409 wrong_region it is retried once at the host it
-// names. Before anything is sent, a malformed Email returns an *Error with code invalid_email
-// (Status 0, Details["field"] = "email") and a non-empty Profile["phone"] string that is not
-// an international number returns code invalid_field (Status 0, Details["field"] = "phone").
+// names. Before anything is sent, a malformed Email, Phone or Username returns an *Error with
+// code invalid_email / invalid_phone / invalid_username (Status 0, Details["field"]), none of
+// them returns missing_identifier, and a non-empty Profile["phone"] string that is not an
+// international number returns invalid_field.
 func (c *FoxLoginFrontend) SignUp(ctx context.Context, in SignUpInput) (*SignUpResult, error) {
-	if !core.IsValidEmail(in.Email) {
-		return nil, &Error{Status: 0, Code: "invalid_email", Message: "Enter a valid email address.", Details: map[string]any{"field": "email"}}
+	username := strings.TrimSpace(in.Username)
+	if err := checkIdentifiers(in.Email, in.Phone, username); err != nil {
+		return nil, err
 	}
 	if err := core.CheckProfilePhone(in.Profile); err != nil {
 		return nil, err
 	}
-	var out SignUpResult
-	body := map[string]any{
-		"email":    in.Email,
-		"password": in.Password,
-		"country":  in.Country,
-		"name":     core.NullableString(in.Name),
+	_, profilePhone := in.Profile["phone"].(string)
+	_, profileUsername := in.Profile["username"].(string)
+	if in.Email == "" && in.Phone == "" && username == "" && !profilePhone && !profileUsername {
+		return nil, missingIdentifier()
 	}
+	body := map[string]any{
+		"country": in.Country,
+		"name":    core.NullableString(in.Name),
+	}
+	core.SetIf(body, "email", in.Email)
+	core.SetIf(body, "phone", in.Phone)
+	core.SetIf(body, "username", username)
+	core.SetIf(body, "password", in.Password)
 	if in.Profile != nil {
 		body["profile"] = in.Profile
 	}
-	host := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
-	err := c.postTo(ctx, host, "/v1/client/sign_up", body, &out)
+	var resp signInResponse
+	first := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
+	host, err := c.postFollowingRegion(ctx, first, "/v1/client/sign_up", body, &resp)
 	if err != nil {
-		var fe *Error
-		wrongHost, _ := core.DetailString(err, "host")
-		if !errors.As(err, &fe) || fe.Code != "wrong_region" || wrongHost == "" {
-			return nil, err
-		}
-		region, _ := core.DetailString(err, "region")
-		if h, ok := c.hostOverrides[strings.ToUpper(region)]; ok {
-			host = h
-		} else {
-			host = strings.TrimRight(wrongHost, "/")
-		}
-		if err := c.postTo(ctx, host, "/v1/client/sign_up", body, &out); err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-	c.routeMu.Lock()
-	c.emailHosts[strings.ToLower(strings.TrimSpace(in.Email))] = host
-	c.routeMu.Unlock()
-	return &out, nil
+	c.rememberHost(host, in.Email, in.Phone, username)
+	if resp.Status == "verification_sent" || (resp.Status == "" && resp.AccessToken == "") {
+		return &SignUpResult{Status: "verification_sent", Channel: resp.Channel}, nil
+	}
+	res, err := c.outcome(ctx, host, resp)
+	if err != nil {
+		return nil, err
+	}
+	return &SignUpResult{Status: res.Status, SignIn: res}, nil
 }
 
-// VerifySignUpInput is the payload for VerifySignUp.
+// GuestSignUpInput is the payload for SignUpAsGuest.
+type GuestSignUpInput struct {
+	// Country is an ISO 3166-1 alpha-2 code. Required.
+	Country string
+}
+
+// SignUpAsGuest creates a guest account (a random "guest-…" username, nothing to verify) and
+// signs in (POST /v1/client/sign_up/guest). The application must have guests on
+// (AppConfig.Identifiers.Guest), else 403 guest_disabled. The guest can add an email or a
+// phone later with StartIdentifierChange.
+func (c *FoxLoginFrontend) SignUpAsGuest(ctx context.Context, in GuestSignUpInput) (*SignInResult, error) {
+	body := map[string]any{"country": in.Country}
+	var resp signInResponse
+	first := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
+	host, err := c.postFollowingRegion(ctx, first, "/v1/client/sign_up/guest", body, &resp)
+	if err != nil {
+		return nil, err
+	}
+	return c.outcome(ctx, host, resp)
+}
+
+// VerifySignUpInput is the payload for VerifySignUp: Email or Phone (where the code went), or
+// Identifier, and the Code.
 type VerifySignUpInput struct {
-	Email string
-	Code  string
+	Email      string
+	Phone      string
+	Identifier string
+	Code       string
 }
 
-// signInResponse mirrors the wire shape of every sign-in-shaped endpoint: either a Session, or
-// {"status": "mfa_required" | "mfa_setup_required", "mfa_token": "..."}.
+// signInResponse mirrors the wire shape of every sign-in-shaped endpoint: either a Session
+// (restricted when status is "requirements"), or {"status": "mfa_required" |
+// "mfa_setup_required", "mfa_token": "..."}. Sign-up also answers {"status":
+// "verification_sent", "channel"}.
 type signInResponse struct {
 	Status   string   `json:"status"`
 	MfaToken string   `json:"mfa_token"`
 	Factors  []string `json:"factors"`
+	Channel  string   `json:"channel"`
 	User     User     `json:"user"`
 	TokenPair
 }
@@ -825,6 +957,16 @@ func (c *FoxLoginFrontend) completeSignIn(ctx context.Context, host, path string
 	var resp signInResponse
 	if err := c.postTo(ctx, host, path, body, &resp); err != nil {
 		return nil, err
+	}
+	return c.outcome(ctx, host, resp)
+}
+
+// outcome turns a sign-in-shaped answer from host into a SignInResult, storing the session
+// (signed_in) or the pending requirements (requirements).
+func (c *FoxLoginFrontend) outcome(ctx context.Context, host string, resp signInResponse) (*SignInResult, error) {
+	if resp.Status == "requirements" || resp.TokenPair.Restricted() {
+		resp.TokenPair.Status = "requirements"
+		return c.keepRequirements(resp.User, resp.TokenPair, c.userHost(ctx, host, resp.User)), nil
 	}
 	if resp.Status == "mfa_required" || resp.Status == "mfa_setup_required" {
 		c.routeMu.Lock()
@@ -839,10 +981,7 @@ func (c *FoxLoginFrontend) completeSignIn(ctx context.Context, host, path string
 		}, nil
 	}
 	// The session belongs to the user's region (a Google sign-up may be created elsewhere).
-	sessionHost := host
-	if resp.User.Region != "" {
-		sessionHost = c.hostOf(ctx, resp.User.Region)
-	}
+	sessionHost := c.userHost(ctx, host, resp.User)
 	if err := c.save(ctx, resp.User, resp.TokenPair, sessionHost); err != nil {
 		return nil, err
 	}
@@ -850,23 +989,31 @@ func (c *FoxLoginFrontend) completeSignIn(ctx context.Context, host, path string
 	return &SignInResult{Status: "signed_in", User: &user}, nil
 }
 
-// VerifySignUp confirms the verification code sent by SignUp. On success it stores the new
-// session and returns the signed-in user; if the account has two-factor authentication on, it
-// returns a result with MFARequired set and stores nothing.
+// userHost is the host of the user's region, else host.
+func (c *FoxLoginFrontend) userHost(ctx context.Context, host string, u User) string {
+	if u.Region != "" {
+		return c.hostOf(ctx, u.Region)
+	}
+	return host
+}
+
+// VerifySignUp confirms the verification code sent by SignUp (to the email or the phone). On
+// success it stores the new session and returns the signed-in user; if the account has
+// two-factor authentication on, it returns a result with MFARequired set and stores nothing;
+// a "requirements" result keeps the requirements token (see PendingRequirements).
 func (c *FoxLoginFrontend) VerifySignUp(ctx context.Context, in VerifySignUpInput) (*SignInResult, error) {
-	host, err := c.hostForEmail(ctx, in.Email)
+	host, err := c.hostForGiven(ctx, in.Email, in.Phone, in.Identifier)
 	if err != nil {
 		return nil, err
 	}
-	return c.completeSignIn(ctx, host, "/v1/client/sign_up/verify", map[string]any{
-		"email": in.Email,
-		"code":  in.Code,
-	})
+	body := map[string]any{"code": in.Code}
+	givenBody(body, in.Email, in.Phone, in.Identifier)
+	return c.completeSignIn(ctx, host, "/v1/client/sign_up/verify", body)
 }
 
-// SignInInput is the payload for SignIn. Set Email, or Identifier (since contract 0.11): the
-// email address, or the username where the application's sign_in.username is on (see
-// AppConfig.SignIn.Username). Identifier wins when both are set.
+// SignInInput is the payload for SignIn. Set Identifier: what the user typed in the sign-in
+// box, an email address, a phone number or a username (read like IdentifierKind does), or
+// Email (kept as an alias; it sends "email"). Identifier wins when both are set.
 type SignInInput struct {
 	Email      string
 	Identifier string
@@ -973,15 +1120,29 @@ func (c *FoxLoginFrontend) takeMfaHost(mfaToken string) string {
 	return host
 }
 
-// SendSignInCodeInput is the payload for SendSignInCode.
+// SendSignInCodeInput is the payload for SendSignInCode: Identifier (email, phone or
+// username, as typed), or Email (the earlier email-only call).
 type SendSignInCodeInput struct {
-	Email string
+	Identifier string
+	Email      string
 }
 
-// SendSignInCode emails a one-time sign-in code. It always resolves to
-// {Status: "code_sent"}.
+// SendSignInCode sends a one-time sign-in code. With Identifier it is POST
+// /v1/client/sign_in/code: an email address gets an email, a phone number an SMS (by the
+// kind of the value). With Email it is the earlier POST /v1/client/sign_in/email_code. It
+// always resolves to {Status: "code_sent"}.
 func (c *FoxLoginFrontend) SendSignInCode(ctx context.Context, in SendSignInCodeInput) (*SignUpResult, error) {
 	var out SignUpResult
+	if id := strings.TrimSpace(in.Identifier); id != "" {
+		host, err := c.hostForIdentifier(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.postTo(ctx, host, "/v1/client/sign_in/code", map[string]any{"identifier": id}, &out); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
 	host, err := c.hostForEmail(ctx, in.Email)
 	if err != nil {
 		return nil, err
@@ -992,14 +1153,25 @@ func (c *FoxLoginFrontend) SendSignInCode(ctx context.Context, in SendSignInCode
 	return &out, nil
 }
 
-// SignInWithCodeInput is the payload for SignInWithCode.
+// SignInWithCodeInput is the payload for SignInWithCode: the Identifier (or Email) the code
+// was sent to, and the Code.
 type SignInWithCodeInput struct {
-	Email string
-	Code  string
+	Identifier string
+	Email      string
+	Code       string
 }
 
-// SignInWithCode signs in with the code emailed by SendSignInCode (passwordless).
+// SignInWithCode signs in with the code sent by SendSignInCode (passwordless): POST
+// /v1/client/sign_in/code/verify with Identifier, the earlier
+// /v1/client/sign_in/email_code/verify with Email.
 func (c *FoxLoginFrontend) SignInWithCode(ctx context.Context, in SignInWithCodeInput) (*SignInResult, error) {
+	if id := strings.TrimSpace(in.Identifier); id != "" {
+		host, err := c.hostForIdentifier(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return c.completeSignIn(ctx, host, "/v1/client/sign_in/code/verify", map[string]any{"identifier": id, "code": in.Code})
+	}
 	host, err := c.hostForEmail(ctx, in.Email)
 	if err != nil {
 		return nil, err
@@ -1010,23 +1182,27 @@ func (c *FoxLoginFrontend) SignInWithCode(ctx context.Context, in SignInWithCode
 	})
 }
 
-// StartPasswordResetInput is the payload for StartPasswordReset.
+// StartPasswordResetInput is the payload for StartPasswordReset: Identifier (email or phone
+// number, as typed) or Email.
 type StartPasswordResetInput struct {
-	Email string
+	Identifier string
+	Email      string
 	// RedirectURL is the page of yours a reset link opens (one of the application's redirect
 	// URLs), for applications that use reset links. Optional.
 	RedirectURL string
 }
 
-// StartPasswordReset emails a password reset code, or a link when the application uses reset
-// links. It always resolves to {Status: "code_sent"} or {Status: "link_sent"}.
+// StartPasswordReset sends a password reset code: by email (or a link when the application
+// uses reset links), or by SMS when Identifier is a phone number. It always resolves to
+// {Status: "code_sent"} or {Status: "link_sent"}.
 func (c *FoxLoginFrontend) StartPasswordReset(ctx context.Context, in StartPasswordResetInput) (*SignUpResult, error) {
 	var out SignUpResult
-	host, err := c.hostForEmail(ctx, in.Email)
+	host, err := c.hostForGiven(ctx, in.Email, "", in.Identifier)
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{"email": in.Email}
+	body := map[string]any{}
+	givenBody(body, in.Email, "", in.Identifier)
 	if in.RedirectURL != "" {
 		body["redirect_url"] = in.RedirectURL
 	}
@@ -1036,25 +1212,25 @@ func (c *FoxLoginFrontend) StartPasswordReset(ctx context.Context, in StartPassw
 	return &out, nil
 }
 
-// ConfirmPasswordResetInput is the payload for ConfirmPasswordReset.
+// ConfirmPasswordResetInput is the payload for ConfirmPasswordReset: the Identifier (or
+// Email) the code was sent to, the Code and the new Password.
 type ConfirmPasswordResetInput struct {
-	Email    string
-	Code     string
-	Password string
+	Identifier string
+	Email      string
+	Code       string
+	Password   string
 }
 
-// ConfirmPasswordReset sets the new password with the code emailed by StartPasswordReset, ends
+// ConfirmPasswordReset sets the new password with the code sent by StartPasswordReset, ends
 // all other sessions and signs in.
 func (c *FoxLoginFrontend) ConfirmPasswordReset(ctx context.Context, in ConfirmPasswordResetInput) (*SignInResult, error) {
-	host, err := c.hostForEmail(ctx, in.Email)
+	host, err := c.hostForGiven(ctx, in.Email, "", in.Identifier)
 	if err != nil {
 		return nil, err
 	}
-	return c.completeSignIn(ctx, host, "/v1/client/password_reset/confirm", map[string]any{
-		"email":    in.Email,
-		"code":     in.Code,
-		"password": in.Password,
-	})
+	body := map[string]any{"code": in.Code, "password": in.Password}
+	givenBody(body, in.Email, "", in.Identifier)
+	return c.completeSignIn(ctx, host, "/v1/client/password_reset/confirm", body)
 }
 
 // GetToken returns a valid access token, refreshing first when the stored one expires within
@@ -1115,7 +1291,10 @@ func (c *FoxLoginFrontend) doRefresh(ctx context.Context) (string, error) {
 		return "", nil
 	}
 
-	var t TokenPair
+	var t struct {
+		User *User `json:"user"`
+		TokenPair
+	}
 	err := c.atAccountHost(ctx, http.MethodPost, "/v1/client/token", map[string]string{
 		"X-Fox-Publishable-Key": c.key,
 	}, map[string]any{"refresh_token": s.RefreshToken}, &t)
@@ -1130,7 +1309,13 @@ func (c *FoxLoginFrontend) doRefresh(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	if err := c.save(ctx, s.User, t, ""); err != nil {
+	user := s.User
+	if t.User != nil {
+		user = *t.User
+	}
+	// A refresh that now owes something (the application's rules changed) is not a session:
+	// save keeps it as the pending requirements and answers requirements_pending.
+	if err := c.save(ctx, user, t.TokenPair, ""); err != nil {
 		return "", err
 	}
 	return t.AccessToken, nil
@@ -1146,6 +1331,9 @@ func (c *FoxLoginFrontend) SignOut(ctx context.Context) error {
 	s := c.session
 	c.mu.Unlock()
 	host := c.sessionHost(ctx)
+	c.mu.Lock()
+	c.pending = nil
+	c.mu.Unlock()
 
 	if err := c.clear(ctx); err != nil {
 		return err
@@ -1194,7 +1382,17 @@ func (c *FoxLoginFrontend) profileRequest(ctx context.Context, method string, bo
 		return nil, err
 	}
 	if token == "" {
-		return nil, &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
+		// A sign-in with requirements fills in what it owes with its restricted token.
+		var u User
+		ok, err := c.withRequirementsToken(ctx, method, "/v1/client/profile", body, &u)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, &Error{Status: 401, Code: "signed_out", Message: "Sign in first."}
+		}
+		c.updatePendingUser(u)
+		return &u, nil
 	}
 	var u User
 	if err := c.atAccountHost(ctx, method, "/v1/client/profile", map[string]string{
@@ -1298,76 +1496,123 @@ func (c *FoxLoginFrontend) mfaHost(mfaToken string) string {
 	return c.entryHostNow()
 }
 
-// StartSignUpInput is the payload for StartSignUp.
+// StartSignUpInput is the payload for StartSignUp: Email or Phone (or Identifier, as typed)
+// and Country.
 type StartSignUpInput struct {
-	Email   string
-	Country string
+	Email      string
+	Phone      string
+	Identifier string
+	Country    string
 }
 
-// StartSignUp is step 1 of a sign-up in steps: it emails a code to the address. It always
-// resolves to {Status: "verification_sent"}. The request goes to the region of Country (and
-// follows one wrong_region answer). A malformed Email fails with invalid_email (Status 0)
-// before anything is sent.
+// StartSignUp is step 1 of a sign-up in steps: it sends a code to the email address or, for a
+// phone number, by SMS. It always resolves to {Status: "verification_sent"} (with Channel when
+// the server names it). The request goes to the region of Country (and follows one
+// wrong_region answer). A malformed Email or Phone fails with invalid_email / invalid_phone
+// (Status 0), and none given with missing_identifier, before anything is sent.
 func (c *FoxLoginFrontend) StartSignUp(ctx context.Context, in StartSignUpInput) (*SignUpResult, error) {
-	if !core.IsValidEmail(in.Email) {
-		return nil, &Error{Status: 0, Code: "invalid_email", Message: "Enter a valid email address.", Details: map[string]any{"field": "email"}}
+	if err := checkIdentifiers(in.Email, in.Phone, ""); err != nil {
+		return nil, err
 	}
+	if in.Email == "" && in.Phone == "" && strings.TrimSpace(in.Identifier) == "" {
+		return nil, missingIdentifier()
+	}
+	body := map[string]any{"country": in.Country}
+	givenBody(body, in.Email, in.Phone, in.Identifier)
+	var out SignUpResult
 	first := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
-	host, err := c.postFollowingRegion(ctx, first, "/v1/client/sign_up/start", map[string]any{"email": in.Email, "country": in.Country}, nil)
+	host, err := c.postFollowingRegion(ctx, first, "/v1/client/sign_up/start", body, &out)
 	if err != nil {
 		return nil, err
 	}
-	c.routeMu.Lock()
-	c.emailHosts[strings.ToLower(strings.TrimSpace(in.Email))] = host
-	c.routeMu.Unlock()
-	return &SignUpResult{Status: "verification_sent"}, nil
+	email, phone := in.Email, in.Phone
+	if email == "" && phone == "" {
+		if kind, value := core.IdentifierKind(in.Identifier, ""); kind == core.IdentifierEmail {
+			email = value
+		} else if kind == core.IdentifierPhone {
+			phone = value
+		}
+	}
+	c.rememberHost(host, email, phone, "")
+	return &SignUpResult{Status: "verification_sent", Channel: out.Channel}, nil
 }
 
 // CheckSignUpCodeInput is the payload for CheckSignUpCode.
 type CheckSignUpCodeInput struct {
-	Email string
-	Code  string
+	Email      string
+	Phone      string
+	Identifier string
+	Code       string
 }
 
-// CheckSignUpCode is step 2: is the emailed code right? {Status: "code_valid"}. The code
-// stays usable for CompleteSignUp.
+// CheckSignUpCode is step 2: is the code right? {Status: "code_valid"}. The code stays usable
+// for CompleteSignUp.
 func (c *FoxLoginFrontend) CheckSignUpCode(ctx context.Context, in CheckSignUpCodeInput) (*SignUpResult, error) {
-	host, err := c.hostForEmail(ctx, in.Email)
+	host, err := c.hostForGiven(ctx, in.Email, in.Phone, in.Identifier)
 	if err != nil {
 		return nil, err
 	}
+	body := map[string]any{"code": in.Code}
+	givenBody(body, in.Email, in.Phone, in.Identifier)
 	var out SignUpResult
-	if err := c.postTo(ctx, host, "/v1/client/sign_up/code", map[string]any{"email": in.Email, "code": in.Code}, &out); err != nil {
+	if err := c.postTo(ctx, host, "/v1/client/sign_up/code", body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// CompleteSignUpInput is the payload for CompleteSignUp. Name and Profile are optional.
+// CompleteSignUpInput is the payload for CompleteSignUp. Give the Email or Phone (or
+// Identifier) the code went to with the Code; or, for a username-only account, only Username
+// and Country (no code). Password, Name and Profile are optional.
 type CompleteSignUpInput struct {
-	Email    string
-	Code     string
-	Password string
-	Name     string
-	Profile  map[string]any
+	Email      string
+	Phone      string
+	Identifier string
+	Code       string
+	Password   string
+	Username   string
+	Name       string
+	Profile    map[string]any
+	// Country is required for a username-only account; otherwise optional.
+	Country string
 }
 
 // CompleteSignUp is step 3: it creates the account with the code, the password and the
 // profile, and signs in.
 func (c *FoxLoginFrontend) CompleteSignUp(ctx context.Context, in CompleteSignUpInput) (*SignInResult, error) {
+	username := strings.TrimSpace(in.Username)
+	if err := checkIdentifiers("", "", username); err != nil {
+		return nil, err
+	}
 	if err := core.CheckProfilePhone(in.Profile); err != nil {
 		return nil, err
 	}
-	host, err := c.hostForEmail(ctx, in.Email)
-	if err != nil {
-		return nil, err
-	}
-	body := map[string]any{"email": in.Email, "code": in.Code, "password": in.Password}
-	if in.Name != "" {
-		body["name"] = in.Name
-	}
+	body := map[string]any{}
+	givenBody(body, in.Email, in.Phone, in.Identifier)
+	core.SetIf(body, "code", in.Code)
+	core.SetIf(body, "password", in.Password)
+	core.SetIf(body, "username", username)
+	core.SetIf(body, "name", in.Name)
+	core.SetIf(body, "country", in.Country)
 	if in.Profile != nil {
 		body["profile"] = in.Profile
+	}
+	if in.Email == "" && in.Phone == "" && strings.TrimSpace(in.Identifier) == "" {
+		// Username only: no code; the account is created in the region of Country.
+		if username == "" {
+			return nil, missingIdentifier()
+		}
+		var resp signInResponse
+		first := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
+		host, err := c.postFollowingRegion(ctx, first, "/v1/client/sign_up/complete", body, &resp)
+		if err != nil {
+			return nil, err
+		}
+		return c.outcome(ctx, host, resp)
+	}
+	host, err := c.hostForGiven(ctx, in.Email, in.Phone, in.Identifier)
+	if err != nil {
+		return nil, err
 	}
 	return c.completeSignIn(ctx, host, "/v1/client/sign_up/complete", body)
 }

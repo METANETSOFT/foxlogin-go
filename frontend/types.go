@@ -48,7 +48,66 @@ type (
 	DiscoveryRegion = core.DiscoveryRegion
 	// RequestOptions are the values of an operation sent with Request.
 	RequestOptions = core.RequestOptions
+	// Identifier is one sign-in identifier of a user (email, phone or username).
+	Identifier = core.Identifier
+	// AppIdentifiers says which identifiers the application takes.
+	AppIdentifiers = core.AppIdentifiers
+	// RequirementDetails says what a "requirements" sign-in still needs.
+	RequirementDetails = core.RequirementDetails
+	// RequirementVerify is a value that must be verified with a code.
+	RequirementVerify = core.RequirementVerify
 )
+
+// Identifier kinds (Identifier.Kind, IdentifierKind).
+const (
+	IdentifierEmail    = core.IdentifierEmail
+	IdentifierPhone    = core.IdentifierPhone
+	IdentifierUsername = core.IdentifierUsername
+)
+
+// Field modes (FieldRule.Mode, CustomField.Mode, AppIdentifiers).
+const (
+	FieldOff      = core.FieldOff
+	FieldOptional = core.FieldOptional
+	FieldRequired = core.FieldRequired
+)
+
+// Requirements of a "requirements" sign-in (SignInResult.Requirements).
+const (
+	RequirementDataRequired         = core.RequirementDataRequired
+	RequirementMFASetupRequired     = core.RequirementMFASetupRequired
+	RequirementVerificationRequired = core.RequirementVerificationRequired
+)
+
+// Error codes (Error.Code); see HasCode.
+const (
+	CodeStrongFactorRequired     = core.CodeStrongFactorRequired
+	CodeLinkStale                = core.CodeLinkStale
+	CodeRequirementsPending      = core.CodeRequirementsPending
+	CodeIdentifierTaken          = core.CodeIdentifierTaken
+	CodeIdentifierChangeRequired = core.CodeIdentifierChangeRequired
+	CodeLastIdentifier           = core.CodeLastIdentifier
+	CodeRequiredIdentifier       = core.CodeRequiredIdentifier
+	CodeIdentifiersFrozen        = core.CodeIdentifiersFrozen
+	CodeLabelsNotAllowed         = core.CodeLabelsNotAllowed
+	CodeGuestDisabled            = core.CodeGuestDisabled
+	CodeMissingIdentifier        = core.CodeMissingIdentifier
+	CodePlanLimit                = core.CodePlanLimit
+	CodeCustomFieldNotDeletable  = core.CodeCustomFieldNotDeletable
+	CodeInvalidEmail             = core.CodeInvalidEmail
+	CodeInvalidPhone             = core.CodeInvalidPhone
+	CodeInvalidUsername          = core.CodeInvalidUsername
+)
+
+// HasCode reports whether err is (or wraps) an *Error with this code.
+func HasCode(err error, code string) bool { return core.HasCode(err, code) }
+
+// IdentifierKind reads what a sign-in box holds: the kind ("email", "phone" or "username")
+// and the value to send. defaultCallingCode is AppIdentifiers.DefaultCallingCode ("" for
+// none).
+func IdentifierKind(typed, defaultCallingCode string) (kind, value string) {
+	return core.IdentifierKind(typed, defaultCallingCode)
+}
 
 // DiscoveryPath is where every Fox Login host serves the discovery document.
 const DiscoveryPath = core.DiscoveryPath

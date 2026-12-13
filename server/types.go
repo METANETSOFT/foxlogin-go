@@ -41,7 +41,39 @@ type (
 	DiscoveryRegion = core.DiscoveryRegion
 	// RequestOptions are the values of an operation sent with Request.
 	RequestOptions = core.RequestOptions
+	// Identifier is one sign-in identifier of a user (email, phone or username).
+	Identifier = core.Identifier
 )
+
+// Identifier kinds (Identifier.Kind).
+const (
+	IdentifierEmail    = core.IdentifierEmail
+	IdentifierPhone    = core.IdentifierPhone
+	IdentifierUsername = core.IdentifierUsername
+)
+
+// Error codes (Error.Code); see HasCode.
+const (
+	CodeStrongFactorRequired     = core.CodeStrongFactorRequired
+	CodeLinkStale                = core.CodeLinkStale
+	CodeRequirementsPending      = core.CodeRequirementsPending
+	CodeIdentifierTaken          = core.CodeIdentifierTaken
+	CodeIdentifierChangeRequired = core.CodeIdentifierChangeRequired
+	CodeLastIdentifier           = core.CodeLastIdentifier
+	CodeRequiredIdentifier       = core.CodeRequiredIdentifier
+	CodeIdentifiersFrozen        = core.CodeIdentifiersFrozen
+	CodeLabelsNotAllowed         = core.CodeLabelsNotAllowed
+	CodeGuestDisabled            = core.CodeGuestDisabled
+	CodeMissingIdentifier        = core.CodeMissingIdentifier
+	CodePlanLimit                = core.CodePlanLimit
+	CodeCustomFieldNotDeletable  = core.CodeCustomFieldNotDeletable
+	CodeInvalidEmail             = core.CodeInvalidEmail
+	CodeInvalidPhone             = core.CodeInvalidPhone
+	CodeInvalidUsername          = core.CodeInvalidUsername
+)
+
+// HasCode reports whether err is (or wraps) an *Error with this code.
+func HasCode(err error, code string) bool { return core.HasCode(err, code) }
 
 // Issuer is the issuer every Fox Login access token carries.
 const Issuer = core.Issuer

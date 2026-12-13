@@ -21,7 +21,7 @@ func testUser() foxlogin.User {
 	return foxlogin.User{
 		ID:            "usr_eu_1",
 		Region:        "EU",
-		Email:         "a@b.com",
+		Email:         strPtr("a@b.com"),
 		EmailVerified: true,
 		Name:          nil,
 		Country:       "DE",
@@ -31,6 +31,8 @@ func testUser() foxlogin.User {
 		LastSignInAt:  nil,
 	}
 }
+
+func strPtr(s string) *string { return &s }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")

@@ -31,9 +31,18 @@ type SessionClaims struct {
 	// MFA reports that a second factor was passed in this session; MFATime says when.
 	MFA     bool  `json:"mfa,omitempty"`
 	MFATime int64 `json:"mfa_time,omitempty"`
-	// Email and EmailVerified are present only when the application turned email claims on.
+	// Email and EmailVerified are present only when the application turned email claims on
+	// and the user has an email address.
 	Email         string `json:"email,omitempty"`
 	EmailVerified *bool  `json:"email_verified,omitempty"`
+	// PhoneNumber (E.164), PhoneNumberVerified and PreferredUsername are present only when the
+	// application turned identifier claims on and the user has that identifier.
+	PhoneNumber         string `json:"phone_number,omitempty"`
+	PhoneNumberVerified *bool  `json:"phone_number_verified,omitempty"`
+	PreferredUsername   string `json:"preferred_username,omitempty"`
+	// Req lists the open requirements of a restricted (requirements) token. VerifyToken never
+	// returns claims with Req set: such a token is refused with requirements_pending.
+	Req []string `json:"req,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -371,6 +380,11 @@ func invalidToken(format string, args ...any) *Error {
 // algorithm; "none", HS256, RS256 and everything else are refused. Then the issuer, the expiry
 // (60 second leeway) and, optionally, the application id are checked. On failure it returns an
 // *Error (status 401, code "invalid_token" or "wrong_application").
+//
+// A restricted token (a sign-in that still has requirements: a non-empty "req" claim) is never
+// a signed-in user: it is refused with an *Error of status 403 and code
+// "requirements_pending" (Details["requirements"] lists them), even when its signature is
+// valid.
 func VerifyToken(ctx context.Context, token string, opts VerifyOptions) (*SessionClaims, error) {
 	keys := opts.Keys
 	issuer := opts.Issuer
@@ -474,6 +488,14 @@ func VerifyToken(ctx context.Context, token string, opts VerifyOptions) (*Sessio
 
 	if opts.ApplicationID != "" && claims.ApplicationID != opts.ApplicationID {
 		return nil, &Error{Status: 401, Code: "wrong_application", Message: "the token belongs to another application"}
+	}
+	if len(claims.Req) > 0 {
+		return nil, &Error{
+			Status:  403,
+			Code:    core.CodeRequirementsPending,
+			Message: "This sign-in still has requirements to meet; the token only works for meeting them.",
+			Details: map[string]any{"requirements": append([]string{}, claims.Req...)},
+		}
 	}
 	return claims, nil
 }

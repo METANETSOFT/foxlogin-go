@@ -56,6 +56,9 @@ type TotpEnabled struct {
 	RecoveryCodes []string
 	// User is the signed-in user when EnableTotp finished a sign-in (with MFAToken), else nil.
 	User *frontend.User
+	// RequirementsPending is true when the finished sign-in still has requirements: nothing
+	// is stored as a session and FoxLoginFrontend.PendingRequirements says what is owed.
+	RequirementsPending bool
 }
 
 // EnableTotp turns 2FA on with the first code from the authenticator app. With MFAToken the
@@ -77,7 +80,11 @@ func EnableTotp(ctx context.Context, fox *frontend.FoxLoginFrontend, in EnableTo
 	if in.MFAToken != "" && r.User != nil && r.AccessToken != "" {
 		host := c.TakeMfaHost(in.MFAToken)
 		if err := c.Save(ctx, *r.User, r.TokenPair, host); err != nil {
-			return nil, err
+			if !core.HasCode(err, core.CodeRequirementsPending) {
+				return nil, err
+			}
+			out.RequirementsPending = true
+			return out, nil
 		}
 		u := *r.User
 		out.User = &u
@@ -142,6 +149,9 @@ type SmsEnabled struct {
 	Phone  string
 	// User is the signed-in user when MFAToken finished a waiting sign-in; nil otherwise.
 	User *frontend.User
+	// RequirementsPending is true when the finished sign-in still has requirements (see
+	// TotpEnabled.RequirementsPending).
+	RequirementsPending bool
 }
 
 // EnableSms turns SMS two-factor on with the texted code. With MFAToken the waiting sign-in
@@ -160,7 +170,11 @@ func EnableSms(ctx context.Context, fox *frontend.FoxLoginFrontend, in EnableSms
 	if in.MFAToken != "" && r.User != nil && r.AccessToken != "" {
 		host := c.TakeMfaHost(in.MFAToken)
 		if err := c.Save(ctx, *r.User, r.TokenPair, host); err != nil {
-			return nil, err
+			if !core.HasCode(err, core.CodeRequirementsPending) {
+				return nil, err
+			}
+			out.RequirementsPending = true
+			return out, nil
 		}
 		u := *r.User
 		out.User = &u

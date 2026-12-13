@@ -129,24 +129,121 @@ result, err = client.ConfirmPasswordReset(ctx, foxlogin.ConfirmPasswordResetInpu
 })
 ```
 
-### Sign in with a username
+### Sign in with an email, a phone number or a username
 
-When the application's `sign_in.username` is on (`cfg.SignIn.Username` from `GetAppConfig`),
-password sign-in also takes the username. Pass what the user typed as `Identifier`; `Email`
-keeps working as before.
+A user can have an email, a phone number (E.164) and a username, and any of them may be
+missing: `User.Email`, `User.Phone` and `User.Username` are `*string` (`nil` when the user has
+none), and `User.Identifiers` lists them with `Verified`, `Primary` and `State`.
+`user.EmailAddress()` returns the email or `""`. `GetAppConfig` tells you which identifiers the
+application uses (`cfg.Identifiers`: `Email`, `Phone`, `Username` are `"off"`, `"optional"` or
+`"required"`, plus `Guest` and `DefaultCallingCode`).
+
+Pass what the user typed as `Identifier`. The client reads it like the server does: with `@`
+it is an email; digits (spaces, `-`, `(`, `)` and `.` ignored) starting with `+` are a phone
+number; with the application's `DefaultCallingCode`, a national number (`0532 123 45 67`) or
+`00…` is a phone number too; anything else is a username. It then sends the sign-in to the
+user's region (`POST /v1/client/locate`, cached).
 
 ```go
-cfg, _ := client.GetAppConfig(ctx)
-if cfg.SignIn.Username {
-	// label the field "Email or username"
-}
 result, err := client.SignIn(ctx, foxlogin.SignInInput{Identifier: typed, Password: password})
+
+kind, value := foxlogin.IdentifierKind("0532 123 45 67", "90") // "phone", "+905321234567"
+
+// Codes by email or SMS, to whichever identifier was typed:
+client.SendSignInCode(ctx, foxlogin.SendSignInCodeInput{Identifier: typed})
+result, err = client.SignInWithCode(ctx, foxlogin.SignInWithCodeInput{Identifier: typed, Code: code})
+
+// Password reset by email or phone:
+client.StartPasswordReset(ctx, foxlogin.StartPasswordResetInput{Identifier: typed})
 ```
 
-An identifier without `@` is located as a username (`POST /v1/client/locate {"username"}`,
-also `client.Locate(ctx, foxlogin.LocateInput{Username: "ece_k"})`) so the sign-in goes to the
-user's region. A wrong or unknown username answers like a wrong password
-(`401 invalid_credentials`).
+`Email` keeps working and still sends `email`. A wrong or unknown identifier answers like a
+wrong password (`401 invalid_credentials`).
+
+### Sign up with an email, a phone number, a username or as a guest
+
+`SignUpInput.Email` is no longer required: give any identifier the application uses. A code
+goes to the email or the phone (`res.Channel` is `"email"` or `"phone"`); a username alone,
+with no code to check, signs in at once (`res.SignIn`). Without any identifier `SignUp` returns
+`missing_identifier` before sending anything. `Password` is sent only when set.
+
+```go
+res, err := client.SignUp(ctx, foxlogin.SignUpInput{Phone: "+905321234567", Password: pw, Country: "TR"})
+if res.Status == "verification_sent" { // res.Channel == "phone"
+	result, err = client.VerifySignUp(ctx, foxlogin.VerifySignUpInput{Phone: "+905321234567", Code: code})
+}
+
+res, err = client.SignUp(ctx, foxlogin.SignUpInput{Username: "ece_k", Password: pw, Country: "TR"})
+if res.SignIn != nil { // signed in (or res.SignIn.Status == "requirements", see below)
+}
+
+// Guests: when cfg.Identifiers.Guest is on (else 403 guest_disabled).
+result, err = client.SignUpAsGuest(ctx, foxlogin.GuestSignUpInput{Country: "TR"})
+```
+
+Users cannot choose labels at sign-up: labels are set by your backend (see "Let users choose a
+label" below).
+
+### Requirements: finish what the application asks for
+
+When the application later makes a field or an identifier required, or an identifier must be
+verified, sign-in answers `Status == "requirements"` instead of `"signed_in"`. The user is not
+signed in: the restricted token is never stored as a session, `GetToken` returns `""`, and your
+API refuses it (`VerifyToken` returns `403 requirements_pending`). Show what is missing, then
+call `CompleteRequirements`.
+
+```go
+if result.Status == "requirements" {
+	// result.Requirements: "data_required", "identifier_required", "verification_required"
+	// result.RequirementDetails: Fields, Identifiers, Verify [{ID, Kind, Value}]
+	p := client.PendingRequirements() // User, Requirements, Details, Token, ExpiresAt
+
+	// While pending, these use the requirements token:
+	client.UpdateProfile(ctx, foxlogin.UpdateProfileInput{Name: &name})
+	client.StartIdentifierChange(ctx, foxlogin.StartIdentifierChangeInput{Action: foxlogin.IdentifierActionAdd, Kind: "email", Value: email})
+
+	result, err = client.CompleteRequirements(ctx)
+	// "signed_in", or "requirements" again with what is still missing.
+}
+```
+
+A refresh that comes back restricted signs the user out of the full session and returns a
+`requirements_pending` error; `PendingRequirements()` then holds the new state.
+
+### Users manage their identifiers
+
+Adding, changing or removing an email, phone or username goes through a change with steps: a
+code to the old identifier (`old_code`), a strong factor (`factor`: TOTP, passkey or recovery
+code) and a code to the new one (`new_code`). The server says which steps the change needs.
+
+```go
+list, err := client.ListIdentifiers(ctx) // Identifiers, Factors{TOTP, Passkey, RecoveryCodes}, Frozen
+
+ch, err := client.StartIdentifierChange(ctx, foxlogin.StartIdentifierChangeInput{
+	Action: foxlogin.IdentifierActionChange, Kind: "phone", IdentifierID: "idn_1", Value: "+905329999999",
+})
+if !ch.StepDone(foxlogin.StepOldCode) {
+	ch, err = client.SubmitOldCode(ctx, ch.ID, oldCode)
+}
+if !ch.StepDone(foxlogin.StepFactor) {
+	ch, err = client.SubmitFactor(ctx, ch.ID, foxlogin.StrongFactorInput{TOTP: totp})
+	// or PasskeyOptionsForChange + StrongFactorInput{PasskeyToken, Credential}, or {RecoveryCode}
+}
+done, err := client.ConfirmIdentifierChange(ctx, ch.ID, newCode) // updates the stored user
+
+client.ResendIdentifierChangeCode(ctx, ch.ID)
+client.CancelIdentifierChange(ctx, ch.ID)
+client.MakeIdentifierPrimary(ctx, "idn_2")
+
+// From the "this wasn't me" link of the notice sent to the old identifier (no sign-in needed):
+d, err := client.DisputeIdentifierChange(ctx, token) // freezes identifier changes
+client.RestoreIdentifierDispute(ctx, d.ID, foxlogin.StrongFactorInput{RecoveryCode: code})
+```
+
+Errors to expect: `strong_factor_required` (`err.(*foxlogin.Error).Factors()` lists the
+factors), `identifier_taken`, `last_identifier`, `required_identifier`, `identifiers_frozen`
+(423), `plan_limit` (402). `UpdateProfile` refuses an email, phone or username change with
+`409 identifier_change_required`: use the identifier change instead.
 
 ### Where users are stored
 
@@ -430,6 +527,11 @@ func RequireFoxLoginAuth(next http.Handler) http.Handler {
 		claims, err := foxlogin.VerifyToken(r.Context(), token, foxlogin.VerifyOptions{
 			ApplicationID: os.Getenv("FOXLOGIN_APPLICATION_ID"),
 		})
+		if foxlogin.HasCode(err, foxlogin.CodeRequirementsPending) {
+			// A sign-in that still owes required fields or verifications.
+			http.Error(w, "requirements pending", http.StatusForbidden)
+			return
+		}
 		if err != nil {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
@@ -440,6 +542,11 @@ func RequireFoxLoginAuth(next http.Handler) http.Handler {
 	})
 }
 ```
+
+`claims.Email` is empty for a user without an email; `PhoneNumber`, `PhoneNumberVerified` and
+`PreferredUsername` carry the other identifiers. `VerifyToken` refuses a token with a non-empty
+`req` claim (a sign-in that still owes requirements) with `403 requirements_pending`
+(`err.(*foxlogin.Error).Requirements()` lists them).
 
 ### Admin (management API)
 
@@ -521,6 +628,47 @@ _, err = admin.Providers.Update(ctx, "app_123", "github", foxlogin.UpdateProvide
 })
 ```
 
+Users with any identifier, list filters and identifiers:
+
+```go
+// Give at least one of Email, Phone, Username (else missing_identifier, nothing sent).
+user, err = admin.Users.Create(ctx, "app_123", foxlogin.CreateUserInput{
+	Phone: "+905321234567", PhoneVerified: true, Username: "ece_k", Country: "TR",
+})
+
+no := false
+page, err := admin.Users.List(ctx, "app_123", foxlogin.ListUsersInput{
+	EmailVerified: &no, PhoneVerified: &no, Labels: []string{"store:kadikoy"}, Limit: 50,
+}) // Data, NextCursor, Total (with Count), RegionsUnavailable, Partial
+
+ids, err := admin.Users.ListIdentifiers(ctx, "app_123", userID) // Identifiers, Frozen
+res, err := admin.Users.AddIdentifier(ctx, "app_123", userID, foxlogin.AddIdentifierInput{Kind: "email", Value: "a@b.com"})
+if res.ApprovalRequested() {
+	// 202: a key that needs approval made an approval request (res.Request) instead.
+}
+yes := true
+_, err = admin.Users.UpdateIdentifier(ctx, "app_123", userID, "idn_1", foxlogin.UpdateIdentifierInput{Primary: &yes})
+_, err = admin.Users.DeleteIdentifier(ctx, "app_123", userID, "idn_1")
+_, err = admin.Users.Unfreeze(ctx, "app_123", userID) // after a dispute
+
+// A magic link your backend received: valid, and for whom? 410 link_stale when used or replaced.
+v, err := admin.Links.Verify(ctx, token, foxlogin.VerifyLinkOptions{ExpectEmail: "a@b.com"})
+```
+
+### Let users choose a label
+
+Users cannot pick labels at sign-up (the server refuses them there). Show the choices in your
+own app, send the choice to your backend, and set it there with the secret key:
+
+```go
+// Your backend, after checking the user's session (VerifyToken):
+labels, err := admin.Users.SetLabels(ctx, "app_123", claims.Subject, foxlogin.Labels{
+	"store": foxlogin.Label(choice), // check that choice is one you offer
+})
+```
+
+`SetLabels` replaces the user's labels (`PUT /v1/applications/{appId}/users/{userId}/labels`).
+
 ## Hosts and paths: the discovery document
 
 The SDK does not hard-code where Fox Login's servers are. On first use it reads the
@@ -578,6 +726,14 @@ Every failing call returns a `*foxlogin.Error` (works with `errors.As`) carrying
 `Details`. Newer codes pass through as `Code` as they are, for example `username_field_off`,
 `required_after_users`, `secret_key_in_browser`, `already_claimed`, `not_agent_account`,
 `claim_not_found` and `agent_sign_ups_closed`.
+
+Identifier codes have constants and `foxlogin.HasCode(err, code)` checks them:
+`CodeRequirementsPending` (403), `CodeStrongFactorRequired` (403, `Factors()`),
+`CodeLinkStale` (410), `CodeIdentifierTaken`, `CodeIdentifierChangeRequired`,
+`CodeLastIdentifier`, `CodeRequiredIdentifier` (409), `CodeIdentifiersFrozen` (423),
+`CodeLabelsNotAllowed`, `CodeGuestDisabled`, `CodePlanLimit` (402),
+`CodeCustomFieldNotDeletable`, and the local `CodeMissingIdentifier`, `CodeInvalidEmail`,
+`CodeInvalidPhone`, `CodeInvalidUsername`.
 
 ## Testing
 

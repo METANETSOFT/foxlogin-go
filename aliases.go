@@ -38,6 +38,10 @@ type (
 	DiscoveryOperation = frontend.DiscoveryOperation
 	DiscoveryRegion    = frontend.DiscoveryRegion
 	RequestOptions     = frontend.RequestOptions
+	Identifier         = frontend.Identifier
+	AppIdentifiers     = frontend.AppIdentifiers
+	RequirementDetails = frontend.RequirementDetails
+	RequirementVerify  = frontend.RequirementVerify
 )
 
 // Frontend core (package frontend).
@@ -66,6 +70,17 @@ type (
 	LocateInput                   = frontend.LocateInput
 	LocateResult                  = frontend.LocateResult
 	PKCE                          = frontend.PKCE
+	GuestSignUpInput              = frontend.GuestSignUpInput
+	PendingRequirements           = frontend.PendingRequirements
+	IdentifierList                = frontend.IdentifierList
+	IdentifierFactors             = frontend.IdentifierFactors
+	IdentifierChange              = frontend.IdentifierChange
+	IdentifierChangeStep          = frontend.IdentifierChangeStep
+	StartIdentifierChangeInput    = frontend.StartIdentifierChangeInput
+	ChangePasskeyOptions          = frontend.ChangePasskeyOptions
+	StrongFactorInput             = frontend.StrongFactorInput
+	IdentifiersUpdate             = frontend.IdentifiersUpdate
+	IdentifierDispute             = frontend.IdentifierDispute
 )
 
 // Social sign-in (package frontend/social).
@@ -157,7 +172,76 @@ type (
 	JWKSKeySource           = server.JWKSKeySource
 	VerifyOptions           = server.VerifyOptions
 	FreshAuthOptions        = server.FreshAuthOptions
+	ListUsersInput          = server.ListUsersInput
+	UserList                = server.UserList
+	UserIdentifiers         = server.UserIdentifiers
+	AddIdentifierInput      = server.AddIdentifierInput
+	UpdateIdentifierInput   = server.UpdateIdentifierInput
+	IdentifierWriteResult   = server.IdentifierWriteResult
+	LinksService            = server.LinksService
+	VerifyLinkOptions       = server.VerifyLinkOptions
+	LinkVerification        = server.LinkVerification
+	LinkIdentifier          = server.LinkIdentifier
 )
+
+// Identifier kinds (Identifier.Kind, IdentifierKind).
+const (
+	IdentifierEmail    = frontend.IdentifierEmail
+	IdentifierPhone    = frontend.IdentifierPhone
+	IdentifierUsername = frontend.IdentifierUsername
+)
+
+// Field modes (FieldRule.Mode, CustomField.Mode, AppIdentifiers).
+const (
+	FieldOff      = frontend.FieldOff
+	FieldOptional = frontend.FieldOptional
+	FieldRequired = frontend.FieldRequired
+)
+
+// Requirements of a "requirements" sign-in (SignInResult.Requirements).
+const (
+	RequirementDataRequired         = frontend.RequirementDataRequired
+	RequirementMFASetupRequired     = frontend.RequirementMFASetupRequired
+	RequirementVerificationRequired = frontend.RequirementVerificationRequired
+)
+
+// Identifier change actions and steps.
+const (
+	IdentifierActionAdd    = frontend.IdentifierActionAdd
+	IdentifierActionChange = frontend.IdentifierActionChange
+	IdentifierActionDelete = frontend.IdentifierActionDelete
+	StepOldCode            = frontend.StepOldCode
+	StepFactor             = frontend.StepFactor
+	StepNewCode            = frontend.StepNewCode
+)
+
+// Error codes (Error.Code); see HasCode.
+const (
+	CodeStrongFactorRequired     = frontend.CodeStrongFactorRequired
+	CodeLinkStale                = frontend.CodeLinkStale
+	CodeRequirementsPending      = frontend.CodeRequirementsPending
+	CodeIdentifierTaken          = frontend.CodeIdentifierTaken
+	CodeIdentifierChangeRequired = frontend.CodeIdentifierChangeRequired
+	CodeLastIdentifier           = frontend.CodeLastIdentifier
+	CodeRequiredIdentifier       = frontend.CodeRequiredIdentifier
+	CodeIdentifiersFrozen        = frontend.CodeIdentifiersFrozen
+	CodeLabelsNotAllowed         = frontend.CodeLabelsNotAllowed
+	CodeGuestDisabled            = frontend.CodeGuestDisabled
+	CodeMissingIdentifier        = frontend.CodeMissingIdentifier
+	CodePlanLimit                = frontend.CodePlanLimit
+	CodeCustomFieldNotDeletable  = frontend.CodeCustomFieldNotDeletable
+	CodeInvalidEmail             = frontend.CodeInvalidEmail
+	CodeInvalidPhone             = frontend.CodeInvalidPhone
+	CodeInvalidUsername          = frontend.CodeInvalidUsername
+)
+
+// HasCode reports whether err is (or wraps) an *Error with this code.
+func HasCode(err error, code string) bool { return frontend.HasCode(err, code) }
+
+// IdentifierKind reads what a sign-in box holds (see frontend.IdentifierKind).
+func IdentifierKind(typed, defaultCallingCode string) (kind, value string) {
+	return frontend.IdentifierKind(typed, defaultCallingCode)
+}
 
 // DiscoveryPath is where every Fox Login host serves the discovery document: which regions
 // exist, their hosts, the key sets, and the method, path and kind of server of every operation

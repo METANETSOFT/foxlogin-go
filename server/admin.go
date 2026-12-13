@@ -81,6 +81,7 @@ type FoxLoginServer struct {
 	Providers    ProvidersService
 	Tokens       TokensService
 	Organization OrganizationService
+	Links        LinksService
 }
 
 // New creates the Management API client. It returns an *Error with code "invalid_api_key" if
@@ -131,6 +132,7 @@ func New(opts Options) (*FoxLoginServer, error) {
 	c.Providers = ProvidersService{c: c}
 	c.Tokens = TokensService{c: c}
 	c.Organization = OrganizationService{c: c}
+	c.Links = LinksService{c: c}
 	return c, nil
 }
 
@@ -326,36 +328,151 @@ func (s OrganizationService) ClaimLink(ctx context.Context) (*ClaimLink, error) 
 // UsersService is FoxLoginServer.Users.
 type UsersService struct{ c *FoxLoginServer }
 
-// CreateUserInput is the payload for UsersService.Create.
+// CreateUserInput is the payload for UsersService.Create. Give at least one identifier: Email,
+// Phone (E.164) or Username.
 type CreateUserInput struct {
-	Email         string
-	Country       string
-	Name          string // optional
-	Labels        Labels // each value: Label("a") or LabelList("a", "b")
-	Password      string // optional
+	Email    string
+	Phone    string
+	Username string
+	Country  string
+	Name     string // optional
+	Labels   Labels // each value: Label("a") or LabelList("a", "b")
+	Password string // optional
+	// EmailVerified marks Email as verified (sent only with Email).
 	EmailVerified bool
+	// PhoneVerified marks Phone as verified (sent only with Phone).
+	PhoneVerified bool
+	// Profile holds values of the application's user fields. Optional.
+	Profile map[string]any
 }
 
-// Create creates a user directly (no verification email). On a duplicate email it returns an
-// *Error with Code "email_exists" and Details["user_id"] set to the existing user's id.
+// Create creates a user directly (no verification code). On a duplicate email it returns an
+// *Error with Code "email_exists" and Details["user_id"] set to the existing user's id; a
+// phone or username another account uses answers 409 identifier_taken. Without any identifier
+// it returns missing_identifier (Status 0) before anything is sent.
 func (s UsersService) Create(ctx context.Context, appID string, in CreateUserInput) (*User, error) {
+	if in.Email == "" && in.Phone == "" && strings.TrimSpace(in.Username) == "" {
+		return nil, &Error{Status: 0, Code: core.CodeMissingIdentifier, Message: "Give an email address, a phone number or a username."}
+	}
 	labels := in.Labels
 	if labels == nil {
 		labels = Labels{}
 	}
+	body := map[string]any{
+		"country":  in.Country,
+		"name":     core.NullableString(in.Name),
+		"labels":   labels,
+		"password": core.NullableString(in.Password),
+	}
+	if in.Email != "" {
+		body["email"] = in.Email
+		body["email_verified"] = in.EmailVerified
+	}
+	if in.Phone != "" {
+		body["phone"] = in.Phone
+		body["phone_verified"] = in.PhoneVerified
+	}
+	core.SetIf(body, "username", strings.TrimSpace(in.Username))
+	if in.Profile != nil {
+		body["profile"] = in.Profile
+	}
 	var out User
-	err := s.c.call(ctx, http.MethodPost, fmt.Sprintf("/applications/%s/users", url.PathEscape(appID)), map[string]any{
-		"email":          in.Email,
-		"country":        in.Country,
-		"name":           core.NullableString(in.Name),
-		"labels":         labels,
-		"password":       core.NullableString(in.Password),
-		"email_verified": in.EmailVerified,
-	}, &out)
-	if err != nil {
+	if err := s.c.call(ctx, http.MethodPost, fmt.Sprintf("/applications/%s/users", url.PathEscape(appID)), body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ListUsersInput filters UsersService.List. All fields are optional.
+type ListUsersInput struct {
+	// Q matches the email or the name (or a "usr_…" id).
+	Q string
+	// Email matches one address exactly.
+	Email string
+	// Status is "active", "locked" or "banned".
+	Status  string
+	Country string
+	Region  string
+	// Labels are "key:value" filters, e.g. "store:kadikoy".
+	Labels []string
+	// EmailVerified / PhoneVerified filter on the verified state, e.g. a pointer to false for
+	// the users whose email (phone) is not verified.
+	EmailVerified *bool
+	PhoneVerified *bool
+	// Sort is e.g. "-created_at" (the default).
+	Sort   string
+	Limit  int
+	Cursor string
+	// Count asks for the total (UserList.Total).
+	Count bool
+}
+
+// UserList is one page of users.
+type UserList struct {
+	Data               []User   `json:"data"`
+	NextCursor         *string  `json:"next_cursor"`
+	Total              *int64   `json:"total,omitempty"`
+	RegionsUnavailable []string `json:"regions_unavailable"`
+	Partial            bool     `json:"partial"`
+}
+
+// List lists the application's users, across regions (GET /v1/applications/{appId}/users).
+func (s UsersService) List(ctx context.Context, appID string, in ListUsersInput) (*UserList, error) {
+	q := url.Values{}
+	set := func(k, v string) {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	set("q", in.Q)
+	set("email", in.Email)
+	set("status", in.Status)
+	set("country", in.Country)
+	set("region", in.Region)
+	for _, l := range in.Labels {
+		q.Add("label", l)
+	}
+	if in.EmailVerified != nil {
+		q.Set("email_verified", fmt.Sprint(*in.EmailVerified))
+	}
+	if in.PhoneVerified != nil {
+		q.Set("phone_verified", fmt.Sprint(*in.PhoneVerified))
+	}
+	set("sort", in.Sort)
+	if in.Limit > 0 {
+		q.Set("limit", fmt.Sprint(in.Limit))
+	}
+	set("cursor", in.Cursor)
+	if in.Count {
+		q.Set("count", "true")
+	}
+	path := appPath(appID) + "/users"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out UserList
+	if err := s.c.call(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Data == nil {
+		out.Data = []User{}
+	}
+	return &out, nil
+}
+
+// SetLabels replaces a user's labels (PUT /v1/applications/{appId}/users/{userId}/labels,
+// scope labels:write) and returns them as stored; the next session token carries them. Users
+// cannot choose labels themselves: to let them pick one, show the choices in your app and call
+// SetLabels from your backend.
+func (s UsersService) SetLabels(ctx context.Context, appID, userID string, labels Labels) (Labels, error) {
+	if labels == nil {
+		labels = Labels{}
+	}
+	var out Labels
+	if err := s.c.call(ctx, http.MethodPut, appPath(appID)+"/users/"+url.PathEscape(userID)+"/labels", labels, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Get fetches one user by id.
