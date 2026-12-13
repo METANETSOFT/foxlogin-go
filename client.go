@@ -90,8 +90,9 @@ type ClientOptions struct {
 	// with. Used for tests and self-hosting.
 	RegionHosts map[string]string
 	// DiscoveryURL is where the discovery document is read from (a host, or the full URL of
-	// the document). Default: BaseURL, else the publishable key's region host. Its host is
-	// trusted like BaseURL's.
+	// the document). Default: BaseURL, else the FOXLOGIN_BASE_URL environment variable (the
+	// deployment root, e.g. https://api-staging.foxlogin.app), else the publishable key's
+	// region host. Its host is trusted like BaseURL's.
 	DiscoveryURL string
 	// AllowedHosts lets the discovery document name hosts outside foxlogin.app: a host name
 	// ("auth.example.com", https only) or an origin ("http://localhost:8081"). http is
@@ -193,13 +194,22 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		storageKey = storageKey[:32]
 	}
 
+	// FOXLOGIN_BASE_URL names the deployment root, where the document is read; region hosts
+	// then come from the document (it is not the entry host). Explicit options win.
+	env := ""
+	if opts.BaseURL == "" && opts.DiscoveryURL == "" {
+		env = EnvBaseURL()
+	}
 	discoveryBase := opts.DiscoveryURL
+	if discoveryBase == "" {
+		discoveryBase = env
+	}
 	if discoveryBase == "" {
 		discoveryBase = baseURL
 	}
 
 	return &Client{
-		discovery:   newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL}, opts.AllowedHosts), storage),
+		discovery:   newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL, env}, opts.AllowedHosts), storage),
 		baseURL:     baseURL,
 		entryRegion: strings.ToUpper(region),
 		key:         key,

@@ -56,9 +56,10 @@ type AdminOptions struct {
 	SecretKey string
 	// BaseURL pins the Management API host (the discovery document's management_api
 	// otherwise) and is where the document is read from. Used for tests and self-hosting.
+	// Default: the FOXLOGIN_BASE_URL environment variable when set (and no DiscoveryURL).
 	BaseURL string
 	// DiscoveryURL is where the discovery document is read from (a host, or the full URL of
-	// the document). Default: BaseURL, else https://api.foxlogin.app.
+	// the document). Default: BaseURL, else FOXLOGIN_BASE_URL, else https://api.foxlogin.app.
 	DiscoveryURL string
 	// AllowedHosts lets the discovery document name hosts outside foxlogin.app (see
 	// ClientOptions.AllowedHosts).
@@ -101,6 +102,13 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 	}
 
 	base := strings.TrimRight(opts.BaseURL, "/")
+	// FOXLOGIN_BASE_URL is the Management API base (and where the document is read) when
+	// neither BaseURL nor DiscoveryURL is given.
+	env := ""
+	if base == "" && opts.DiscoveryURL == "" {
+		env = EnvBaseURL()
+		base = env
+	}
 	discoveryBase := opts.DiscoveryURL
 	if discoveryBase == "" {
 		discoveryBase = base
@@ -118,7 +126,7 @@ func NewAdminClient(opts AdminOptions) (*AdminClient, error) {
 		base:       base,
 		key:        key,
 		httpClient: httpClient,
-		discovery:  newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL}, opts.AllowedHosts), nil),
+		discovery:  newDiscovery(discoveryBase, newHostPolicy([]string{opts.BaseURL, opts.DiscoveryURL, env}, opts.AllowedHosts), nil),
 	}
 	c.Applications = ApplicationsService{c: c}
 	c.Users = UsersService{c: c}

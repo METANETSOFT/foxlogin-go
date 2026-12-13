@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file.
 
 SDK contract 0.11: username sign-in, server-side token verification, claim links.
 
+- **`FOXLOGIN_BASE_URL` environment variable** (`BaseURLEnv`, `EnvBaseURL`): the deployment
+  root (e.g. `https://api-staging.foxlogin.app`) where the discovery document is read, for
+  `NewClient` (region hosts then come from the document), `NewAdminClient` (also the Management
+  API base) and `VerifyToken`. Explicit `BaseURL` / `DiscoveryURL` options win.
 - **Username sign-in.** `SignInInput.Identifier` sends `{identifier, password}`: the email, or
   the username where the application's `sign_in.username` is on (`AppConfig.SignIn.Username`,
   new). An identifier without `@` is located as a username (`POST /v1/client/locate

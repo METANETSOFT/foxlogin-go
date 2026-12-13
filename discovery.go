@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,6 +25,17 @@ const DiscoveryPath = "/.well-known/foxlogin-configuration"
 // DefaultDiscoveryBaseURL is the host the discovery document is read from when nothing else
 // is configured (the server side: AdminClient, VerifyToken).
 const DefaultDiscoveryBaseURL = "https://api.foxlogin.app"
+
+// BaseURLEnv is the environment variable that names the deployment root where the discovery
+// document is served (e.g. https://api-staging.foxlogin.app). Explicit BaseURL / DiscoveryURL
+// options win over it; it wins over the built-in hosts.
+const BaseURLEnv = "FOXLOGIN_BASE_URL"
+
+// EnvBaseURL returns FOXLOGIN_BASE_URL, trimmed and without trailing slashes; "" when it is
+// unset or empty.
+func EnvBaseURL() string {
+	return strings.TrimRight(strings.TrimSpace(os.Getenv(BaseURLEnv)), "/")
+}
 
 const (
 	defaultDiscoveryMaxAge = 300 * time.Second
@@ -710,6 +722,12 @@ var sharedDiscoveries sync.Map // key -> *discovery
 // server side (memory only): every VerifyToken with the same options shares the copy.
 func sharedDiscovery(client *http.Client, discoveryURL string, allowed []string) *discovery {
 	target := discoveryURL
+	// Explicit option wins; then FOXLOGIN_BASE_URL; then the built-in host.
+	env := ""
+	if target == "" {
+		env = EnvBaseURL()
+		target = env
+	}
 	if target == "" {
 		target = DefaultDiscoveryBaseURL
 	}
@@ -717,7 +735,7 @@ func sharedDiscovery(client *http.Client, discoveryURL string, allowed []string)
 	if d, ok := sharedDiscoveries.Load(key); ok {
 		return d.(*discovery)
 	}
-	d := newDiscovery(target, newHostPolicy([]string{discoveryURL}, allowed), nil)
+	d := newDiscovery(target, newHostPolicy([]string{discoveryURL, env}, allowed), nil)
 	actual, _ := sharedDiscoveries.LoadOrStore(key, d)
 	return actual.(*discovery)
 }

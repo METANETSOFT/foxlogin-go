@@ -341,8 +341,8 @@ type VerifyOptions struct {
 	// Issuer is the iss tokens must carry. Default: the discovery document's issuer; with
 	// JWKSURL or Keys (no document is read), Issuer ("https://api.foxlogin.app").
 	Issuer string
-	// DiscoveryURL is where the discovery document is read from. Default
-	// https://api.foxlogin.app.
+	// DiscoveryURL is where the discovery document is read from. Default: the
+	// FOXLOGIN_BASE_URL environment variable, else https://api.foxlogin.app.
 	DiscoveryURL string
 	// AllowedHosts lets the discovery document name hosts outside foxlogin.app (see
 	// ClientOptions.AllowedHosts).
