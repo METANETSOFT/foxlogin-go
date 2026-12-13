@@ -20,8 +20,12 @@ import (
 type SessionClaims struct {
 	Region        string `json:"rgn"`
 	ApplicationID string `json:"app"`
-	SessionID     string `json:"sid"`
-	Labels        Labels `json:"labels"`
+	// Audience is the application this token was issued for (= ApplicationID). Absent in
+	// tokens signed before fox-operations#3960; VerifyToken falls back to ApplicationID
+	// ("app") in that case.
+	Audience  string `json:"aud,omitempty"`
+	SessionID string `json:"sid"`
+	Labels    Labels `json:"labels"`
 	// AMR says how the user authenticated in this session: "pwd", "otp", "sms", "google",
 	// "passkey", "totp", "recovery", "mfa", ... Empty on tokens from older servers.
 	AMR []string `json:"amr,omitempty"`
@@ -354,9 +358,19 @@ type VerifyOptions struct {
 	// HTTPClient reads the discovery document and the key sets. Defaults to
 	// http.DefaultClient.
 	HTTPClient *http.Client
-	// ApplicationID, when set, rejects tokens whose "app" claim does not match (error code
-	// "wrong_application").
+	// ApplicationID is compared against the token's aud claim (falling back to the legacy
+	// app claim for tokens signed before aud existed) and is required by default: every
+	// application in a region signs with the same region key, so a good signature alone
+	// never says which application issued the token (fox-operations#3960). Leave it empty
+	// and set MultiApp instead for a backend that deliberately serves more than one of your
+	// own applications and compares SessionClaims.ApplicationID/Audience itself. Without
+	// either, VerifyToken returns an *Error with code "missing_application_id".
 	ApplicationID string
+	// MultiApp explicitly opts out of the ApplicationID requirement, for a backend that
+	// serves more than one of your own applications and checks the audience itself.
+	// Verification still runs and returns claims; comparing the audience is the caller's
+	// responsibility.
+	MultiApp bool
 	// Keys overrides the default (cached, network-fetching) key source. Inject a
 	// NewStaticKeySource (Ed25519 keys) or NewStaticJWKS (both algorithms) in tests.
 	Keys KeySource
@@ -486,8 +500,16 @@ func VerifyToken(ctx context.Context, token string, opts VerifyOptions) (*Sessio
 		return nil, invalidToken("the token has no subject")
 	}
 
-	if opts.ApplicationID != "" && claims.ApplicationID != opts.ApplicationID {
-		return nil, &Error{Status: 401, Code: "wrong_application", Message: "the token belongs to another application"}
+	if opts.ApplicationID != "" {
+		got := claims.Audience
+		if got == "" {
+			got = claims.ApplicationID
+		}
+		if got != opts.ApplicationID {
+			return nil, &Error{Status: 401, Code: "wrong_application", Message: "the token belongs to another application"}
+		}
+	} else if !opts.MultiApp {
+		return nil, &Error{Status: 401, Code: "missing_application_id", Message: "pass ApplicationID (or MultiApp: true if this backend deliberately serves more than one of your applications)"}
 	}
 	if len(claims.Req) > 0 {
 		return nil, &Error{

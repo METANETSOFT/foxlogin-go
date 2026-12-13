@@ -203,7 +203,7 @@ func TestVerifyTokenPicksTheKeyByKidAndAcceptsBothAlgorithms(t *testing.T) {
 
 	// The application's algorithm pinned: a token with the other algorithm is refused even
 	// though its key is in the key set (no downgrade to the region's Ed25519 key).
-	pinned := foxlogin.VerifyOptions{Keys: keys, Algorithm: foxlogin.AlgMLDSA44}
+	pinned := foxlogin.VerifyOptions{Keys: keys, Algorithm: foxlogin.AlgMLDSA44, MultiApp: true}
 	if _, err := foxlogin.VerifyToken(ctx, pqToken, pinned); err != nil {
 		t.Fatalf("pinned ML-DSA-44: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestJWKSKeySourceReadsBothKeyTypesAndRefetchesOnceForAnUnknownKid(t *testin
 	count := func() int { mu.Lock(); defer mu.Unlock(); return fetches }
 
 	keys := foxlogin.NewJWKSKeySource(srv.URL)
-	opts := foxlogin.VerifyOptions{Keys: keys}
+	opts := foxlogin.VerifyOptions{Keys: keys, MultiApp: true}
 	ctx := context.Background()
 	pqKid := fx.JWK["kid"].(string)
 

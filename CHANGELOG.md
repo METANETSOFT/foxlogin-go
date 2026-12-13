@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Security fix (fox-operations#3960): `ApplicationID` is required by default
+
+Every application in a region signs session tokens with the same region key, so a valid
+signature alone never proved which application issued a token. Before this change,
+`VerifyToken` only compared the token's application when a caller explicitly passed
+`ApplicationID` — the default accepted *any* application's token. A free account could mint
+a token on its own application, set labels like `{"role": "admin"}` or a spoofed
+`email`/`email_verified`, and a victim backend that forgot to pass `ApplicationID` would
+accept it: privilege escalation / account takeover across tenants. Fox Login's own servers
+were not affected.
+
+- **Breaking:** `VerifyToken` now returns `*Error{Code: "missing_application_id"}` (401) by
+  default unless the caller sets `VerifyOptions.ApplicationID` (recommended) or explicitly
+  opts out with `VerifyOptions.MultiApp: true` for a backend that deliberately serves more
+  than one of its own applications and checks `SessionClaims.ApplicationID`/`Audience`
+  itself.
+- New `SessionClaims.Audience` (`aud`, omitted when empty): the application a token was
+  issued for. `VerifyToken` compares `Audience`, falling back to the legacy `ApplicationID`
+  (`app`) claim for tokens signed before this change.
+- Migration: set `ApplicationID: "<your app id>"` on every `VerifyOptions` passed to
+  `VerifyToken` (or `MultiApp: true` if you intentionally verify tokens from more than one
+  of your own applications and check the audience yourself).
+
 Flexible sign-in identifiers: email, phone number or username, email may be missing;
 sign-in requirements; identifier changes.
 
