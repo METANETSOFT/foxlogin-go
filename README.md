@@ -213,8 +213,10 @@ A refresh that comes back restricted signs the user out of the full session and 
 ### Users manage their identifiers
 
 Adding, changing or removing an email, phone or username goes through a change with steps: a
-code to the old identifier (`old_code`), a strong factor (`factor`: TOTP, passkey or recovery
-code) and a code to the new one (`new_code`). The server says which steps the change needs.
+strong factor (`factor`: TOTP, passkey or recovery code; SMS / email codes never count), then for
+an email or phone add/change a code to the new value (`new_code`). Deleting, or adding/changing a
+username, needs the factor only. No code goes to the old value. The server says which steps the
+change needs.
 
 ```go
 list, err := client.ListIdentifiers(ctx) // Identifiers, Factors{TOTP, Passkey, RecoveryCodes}, Frozen
@@ -222,9 +224,6 @@ list, err := client.ListIdentifiers(ctx) // Identifiers, Factors{TOTP, Passkey, 
 ch, err := client.StartIdentifierChange(ctx, foxlogin.StartIdentifierChangeInput{
 	Action: foxlogin.IdentifierActionChange, Kind: "phone", IdentifierID: "idn_1", Value: "+905329999999",
 })
-if !ch.StepDone(foxlogin.StepOldCode) {
-	ch, err = client.SubmitOldCode(ctx, ch.ID, oldCode)
-}
 if !ch.StepDone(foxlogin.StepFactor) {
 	ch, err = client.SubmitFactor(ctx, ch.ID, foxlogin.StrongFactorInput{TOTP: totp})
 	// or PasskeyOptionsForChange + StrongFactorInput{PasskeyToken, Credential}, or {RecoveryCode}
@@ -243,7 +242,10 @@ client.RestoreIdentifierDispute(ctx, d.ID, foxlogin.StrongFactorInput{RecoveryCo
 Errors to expect: `strong_factor_required` (`err.(*foxlogin.Error).Factors()` lists the
 factors), `identifier_taken`, `last_identifier`, `required_identifier`, `identifiers_frozen`
 (423), `plan_limit` (402). `UpdateProfile` refuses an email, phone or username change with
-`409 identifier_change_required`: use the identifier change instead.
+`409 identifier_change_2fa_required` (`Details["field"]`, `Details["factors"]` — the strong
+factors the account has, empty means set one up first — and `Details["steps"]`
+`["factor", "new_code"]`): use the identifier change instead. `SubmitOldCode` is deprecated:
+only changes started before 2026-12-15 carry an `old_code` step.
 
 ### Where users are stored
 
@@ -729,7 +731,8 @@ Every failing call returns a `*foxlogin.Error` (works with `errors.As`) carrying
 
 Identifier codes have constants and `foxlogin.HasCode(err, code)` checks them:
 `CodeRequirementsPending` (403), `CodeStrongFactorRequired` (403, `Factors()`),
-`CodeLinkStale` (410), `CodeIdentifierTaken`, `CodeIdentifierChangeRequired`,
+`CodeLinkStale` (410), `CodeIdentifierTaken`, `CodeIdentifierChange2FARequired` (end user),
+`CodeIdentifierChangeRequired` (Management API user update),
 `CodeLastIdentifier`, `CodeRequiredIdentifier` (409), `CodeIdentifiersFrozen` (423),
 `CodeLabelsNotAllowed`, `CodeGuestDisabled`, `CodePlanLimit` (402),
 `CodeCustomFieldNotDeletable`, and the local `CodeMissingIdentifier`, `CodeInvalidEmail`,

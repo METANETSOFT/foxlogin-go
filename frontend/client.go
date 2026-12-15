@@ -1364,7 +1364,9 @@ type UpdateProfileInput struct {
 // user fields marked "user can edit". It returns the updated user and updates the stored user
 // (listeners registered with OnChange are notified). Errors: signed_out (401) when no one is
 // signed in; field_not_editable, missing_field, invalid_field (400) and field_taken (409) with
-// Details["field"] naming the field.
+// Details["field"] naming the field. Email, phone and username are refused with
+// 409 identifier_change_2fa_required (Details["field"], Details["factors"], Details["steps"]
+// ["factor", "new_code"]): use StartIdentifierChange.
 func (c *FoxLoginFrontend) UpdateProfile(ctx context.Context, in UpdateProfileInput) (*User, error) {
 	body := map[string]any{}
 	if in.Name != nil {
