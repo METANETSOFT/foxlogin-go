@@ -24,6 +24,20 @@ All notable changes to this project are documented in this file.
   `Details["field"]`, `Details["factors"]` and `Details["steps"]`. `CodeIdentifierChangeRequired`
   stays for the Management API user update (owners are not subject to 2FA).
 
+### Added: framework middleware (net/http, Gin, Echo)
+
+- New package `nethttp` (standard library only): `RequireAuth`, `OptionalAuth`,
+  `RequireLabel`, `RequireFreshAuth` middleware and `User(ctx)`. The token is read from
+  `Authorization: Bearer …`, else the `foxlogin_token` cookie; errors are answered as
+  `{"error": {"code", "message"}}` (`401 signed_out` / `invalid_token`, `403 forbidden` /
+  `requirements_pending` / `step_up_required`).
+- New Go modules `github.com/METANETSOFT/foxlogin-go/gin` (package `foxgin`) and
+  `github.com/METANETSOFT/foxlogin-go/echo` (package `foxecho`, Echo v4) with the same
+  middleware. They are separate modules: this module's `go.mod` does not gain Gin or Echo, and
+  applications that do not import them never download or compile them. On release, tag them
+  `gin/vX.Y.Z` and `echo/vX.Y.Z` and point their `require` at the `foxlogin-go` release that has
+  `nethttp`.
+
 ### Security fix (fox-operations#3960): `ApplicationID` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

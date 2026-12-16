@@ -23,6 +23,8 @@ The SDK has two sides, so you (and an AI agent) see at the import which side cod
 |---|---|---|
 | `github.com/METANETSOFT/foxlogin-go/frontend` | browser, mobile, desktop, CLI, a backend acting for one end user; **publishable** key (`pk_live_…`) | `frontend.FoxLoginFrontend` (`frontend.New`) |
 | `github.com/METANETSOFT/foxlogin-go/server` | backend only; **secret** key (`sk_live_…`) or organization key (`fk_live_…`) | `server.FoxLoginServer` (`server.New`; `AdminClient` / `NewAdminClient` are its earlier names) and `server.VerifyToken` |
+| `github.com/METANETSOFT/foxlogin-go/nethttp` | backend; net/http middleware (stdlib only) | `nethttp.RequireAuth`, `RequireLabel`, `User` |
+| `github.com/METANETSOFT/foxlogin-go/gin`, `…/echo` | backend; **separate Go modules** for Gin and Echo v4 | `foxgin.RequireAuth`, `foxecho.RequireAuth` |
 
 `FoxLoginFrontend` is the core: configuration, sign-up (in one call and in steps), password and
 email-code sign-in, password reset, the second sign-in step with a code (`VerifyMfa`), tokens
@@ -516,35 +518,67 @@ if err := foxlogin.RequireFreshAuth(claims, foxlogin.FreshAuthOptions{MaxAge: 5 
 }
 ```
 
-### net/http middleware
+### Framework middleware: net/http, Gin, Echo
+
+The `nethttp` package (standard library only, in this module) verifies the token of a request,
+puts the claims in the request context and answers errors as JSON in the shape of Fox Login's
+own errors, `{"error": {"code", "message"}}`. The token is read from `Authorization: Bearer …`,
+else from the `foxlogin_token` cookie (`Options.CookieName`, `Options.HeaderOnly`).
 
 ```go
-func RequireFoxLoginAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if token == "" {
-			http.Error(w, "missing bearer token", http.StatusUnauthorized)
-			return
-		}
+import (
+	"github.com/METANETSOFT/foxlogin-go/nethttp"
+	"github.com/METANETSOFT/foxlogin-go/server"
+)
 
-		claims, err := foxlogin.VerifyToken(r.Context(), token, foxlogin.VerifyOptions{
-			ApplicationID: os.Getenv("FOXLOGIN_APPLICATION_ID"),
-		})
-		if foxlogin.HasCode(err, foxlogin.CodeRequirementsPending) {
-			// A sign-in that still owes required fields or verifications.
-			http.Error(w, "requirements pending", http.StatusForbidden)
-			return
-		}
-		if err != nil {
-			http.Error(w, "invalid token", http.StatusUnauthorized)
-			return
-		}
+auth := nethttp.Options{VerifyOptions: server.VerifyOptions{ApplicationID: os.Getenv("FOXLOGIN_APPLICATION_ID")}}
 
-		ctx := context.WithValue(r.Context(), userClaimsKey, claims)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
+mux.Handle("/api/me", nethttp.RequireAuth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	claims := nethttp.User(r.Context()) // *server.SessionClaims
+	fmt.Fprintln(w, claims.Subject)
+})))
+// Only users whose token has the label role = admin (or a list containing admin):
+mux.Handle("/api/admin", nethttp.RequireAuth(auth)(nethttp.RequireLabel("role", "admin")(adminHandler)))
+// Only after a recent sign-in or step-up with a second factor:
+mux.Handle("/api/delete-account", nethttp.RequireAuth(auth)(
+	nethttp.RequireFreshAuth(server.FreshAuthOptions{MaxAge: 5 * time.Minute, MFA: true})(deleteHandler)))
 ```
+
+| Middleware | Answers |
+| --- | --- |
+| `RequireAuth(opts)` | `401 signed_out` without a token, `401 invalid_token` / `wrong_application` for a bad one, `403 requirements_pending` for a sign-in that still owes requirements |
+| `OptionalAuth(opts)` | never; `User(ctx)` is nil without a valid token |
+| `RequireLabel(key, values...)` | `403 forbidden` unless the token's label `key` is (or contains) one of `values` |
+| `RequireFreshAuth(opts)` | `403 step_up_required` with `details.factor` (`password` or `mfa`) |
+
+`Authenticate`, `CheckLabel`, `CheckFreshAuth` and `WriteError` are there for other routers.
+
+**Gin and Echo** have their own Go modules, so Gin or Echo is downloaded and compiled only when
+you import them; this module never depends on either.
+
+```sh
+go get github.com/METANETSOFT/foxlogin-go/gin   # Gin
+go get github.com/METANETSOFT/foxlogin-go/echo  # Echo v4
+```
+
+```go
+import foxgin "github.com/METANETSOFT/foxlogin-go/gin"
+
+api := r.Group("/api", foxgin.RequireAuth(foxgin.Options{VerifyOptions: server.VerifyOptions{ApplicationID: appID}}))
+api.GET("/me", func(c *gin.Context) { c.JSON(200, gin.H{"id": foxgin.User(c).Subject}) })
+api.DELETE("/users/:id", foxgin.RequireLabel("role", "admin"), deleteUser)
+```
+
+```go
+import foxecho "github.com/METANETSOFT/foxlogin-go/echo"
+
+api := e.Group("/api", foxecho.RequireAuth(foxecho.Options{VerifyOptions: server.VerifyOptions{ApplicationID: appID}}))
+api.GET("/me", func(c echo.Context) error { return c.JSON(200, map[string]string{"id": foxecho.User(c).Subject}) })
+api.DELETE("/users/:id", deleteUser, foxecho.RequireLabel("role", "admin"))
+```
+
+Both have `RequireAuth`, `OptionalAuth`, `RequireLabel`, `RequireFreshAuth` and `User(c)` with
+the same answers as `nethttp`; the claims are also in the request context (`nethttp.User`).
 
 `claims.Email` is empty for a user without an email; `PhoneNumber`, `PhoneNumberVerified` and
 `PreferredUsername` carry the other identifiers. `VerifyToken` refuses a token with a non-empty
@@ -764,6 +798,8 @@ Identifier codes have constants and `foxlogin.HasCode(err, code)` checks them:
 ```sh
 go vet ./...
 go test -race ./...
+(cd gin && go test -race ./...)
+(cd echo && go test -race ./...)
 ```
 
 Tests use `httptest` (no network) and a locally generated Ed25519 key pair for token
