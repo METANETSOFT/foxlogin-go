@@ -1,0 +1,96 @@
+name: release
+
+# A Go module has no registry upload: the git tag is the release. When a commit whose
+# foxlogin.Version (version.go) has no tag yet reaches main, this workflow tags v<version> and
+# the framework modules gin/v<version> and echo/v<version>, opens a GitHub Release with the
+# CHANGELOG section of that version, and asks the Go module proxy to fetch the new versions.
+# Pushing a v* tag by hand (or running the workflow by hand) still works.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read the version
+        id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' version.go)
+          fi
+          if [ -z "$version" ]; then echo "::error::no version found"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Test before tagging
+        run: |
+          go vet ./... && go test -race ./...
+          (cd gin && go vet ./... && go test -race ./...)
+          (cd echo && go vet ./... && go test -race ./...)
+
+      - name: Tag the modules
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sha=$(git rev-parse HEAD)
+          for tag in "v$VERSION" "gin/v$VERSION" "echo/v$VERSION"; do
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "$tag exists; not moved."
+            else
+              git tag -a "$tag" -m "$tag" "$sha"
+              git push origin "refs/tags/$tag"
+              echo "Tagged $tag at $sha."
+            fi
+          done
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag exists."
+            exit 0
+          fi
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 || index($0, "## " v " ") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Release $tag." > notes.md
+          flags=""
+          case "$VERSION" in *-*) flags="--prerelease" ;; esac
+          gh release create "$tag" --title "$tag" --notes-file notes.md --verify-tag $flags
+
+      - name: Ask the Go module proxy for the new versions
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          GOPROXY: https://proxy.golang.org
+          GOFLAGS: -mod=mod
+        run: |
+          for m in github.com/METANETSOFT/foxlogin-go github.com/METANETSOFT/foxlogin-go/gin github.com/METANETSOFT/foxlogin-go/echo; do
+            go list -m "$m@v$VERSION" || echo "::warning::the proxy did not list $m@v$VERSION yet (it will on first use)"
+          done
