@@ -689,10 +689,12 @@ func (c *FoxLoginFrontend) AccountHost(ctx context.Context) string {
 	return c.sessionHost(ctx)
 }
 
-var userRegion = regexp.MustCompile(`^usr_([a-z]{2})_`)
+// userRegion reads the region from a user id: "usr_eu_…" (older servers) and "usr_eu1_…"
+// (newer servers add a cell number after the region) both name "eu".
+var userRegion = regexp.MustCompile(`^usr_([a-z]{2})[0-9]*_`)
 
 // accountRegion returns the region the signed-in account lives in: the user's region, else
-// the rgn claim of the access token, else the region in the user id ("usr_tr_…"). "" when none
+// the rgn claim of the access token, else the region in the user id ("usr_tr_…" or "usr_tr1_…"). "" when none
 // names one.
 func accountRegion(s *storedSession) string {
 	if r := strings.TrimSpace(s.User.Region); r != "" {
@@ -1409,7 +1411,8 @@ func (c *FoxLoginFrontend) updateStoredUser(ctx context.Context, u User) error {
 	return nil
 }
 
-var tokenRegion = regexp.MustCompile(`^[a-z]+_([a-z]{2})_`)
+// tokenRegion reads the region from a token or id such as "prt_tr_…" or "prt_tr1_…".
+var tokenRegion = regexp.MustCompile(`^[a-z]+_([a-z]{2})[0-9]*_`)
 
 // hostOfToken returns the host of the region a token names ("prt_tr_…", "fit_eu_…"), or the
 // entry host when the token names none.
