@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.12.0] — 16 December 2026
+
+First stable release. Same API as 0.12.0; from now on we follow semantic versioning (breaking
+changes only in a new major version).
+
+Tags: `v1.12.0`, `gin/v1.12.0`, `echo/v1.12.0`. `foxlogin.Version` is `"1.12.0"`.
+
 ## [0.12.0] — 16 December 2026
 
 Stable release of everything since 0.9.0 (the 0.10 and 0.11 betas below) plus: flexible
