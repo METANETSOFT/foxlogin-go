@@ -136,7 +136,7 @@ missing: `User.Email`, `User.Phone` and `User.Username` are `*string` (`nil` whe
 none), and `User.Identifiers` lists them with `Verified`, `Primary` and `State`.
 `user.EmailAddress()` returns the email or `""`. `GetAppConfig` tells you which identifiers the
 application uses (`cfg.Identifiers`: `Email`, `Phone`, `Username` are `"off"`, `"optional"` or
-`"required"`, plus `Guest` and `DefaultCallingCode`).
+`"required"`, plus `DefaultCallingCode`).
 
 Pass what the user typed as `Identifier`. The client reads it like the server does: with `@`
 it is an email; digits (spaces, `-`, `(`, `)` and `.` ignored) starting with `+` are a phone
@@ -160,7 +160,7 @@ client.StartPasswordReset(ctx, foxlogin.StartPasswordResetInput{Identifier: type
 `Email` keeps working and still sends `email`. A wrong or unknown identifier answers like a
 wrong password (`401 invalid_credentials`).
 
-### Sign up with an email, a phone number, a username or as a guest
+### Sign up with an email, a phone number or a username
 
 `SignUpInput.Email` is no longer required: give any identifier the application uses. A code
 goes to the email or the phone (`res.Channel` is `"email"` or `"phone"`); a username alone,
@@ -176,10 +176,11 @@ if res.Status == "verification_sent" { // res.Channel == "phone"
 res, err = client.SignUp(ctx, foxlogin.SignUpInput{Username: "ece_k", Password: pw, Country: "TR"})
 if res.SignIn != nil { // signed in (or res.SignIn.Status == "requirements", see below)
 }
-
-// Guests: when cfg.Identifiers.Guest is on (else 403 guest_disabled).
-result, err = client.SignUpAsGuest(ctx, foxlogin.GuestSignUpInput{Country: "TR"})
 ```
+
+Guest accounts: there is no client-side guest sign-up. Your server creates an ordinary username
+account with the secret key (`admin.Users.Create` with `Username`, `Password`, `Country`; see
+"Server quick start"), and the app signs in with that username and password.
 
 Users cannot choose labels at sign-up: labels are set by your backend (see "Let users choose a
 label" below).
@@ -593,6 +594,20 @@ _, err = org.Applications.Update(ctx, app.ID, foxlogin.UpdateApplicationInput{
 	SignIn: &foxlogin.UpdateApplicationSignIn{Username: &on},
 })
 
+// Password policy, lockout, session lifetime, disposable e-mail blocking and the browser
+// origins of the publishable key. UpdateApplicationInput has a field for every field of
+// ApplicationUpdateInput (UpdateApplicationPassword, ...Lockout, ...Session, ...Identifiers,
+// ...PasswordReset, ...SignUp, ...MFA; UserFields, SMS, Hosted, Captcha, Passkeys, Providers,
+// CountryRestriction and SignInRedirects as maps). Nil fields are not sent.
+minLen, attempts, idle := 12, 5, 120 // idle 0 sends null: no idle timeout
+_, err = org.Applications.Update(ctx, app.ID, foxlogin.UpdateApplicationInput{
+	Password:             &foxlogin.UpdateApplicationPassword{MinLength: &minLen, RequireSymbol: &on},
+	Lockout:              &foxlogin.UpdateApplicationLockout{MaxAttempts: &attempts},
+	Session:              &foxlogin.UpdateApplicationSession{IdleTimeoutMinutes: &idle},
+	BlockDisposableEmail: &on,
+	AllowedOrigins:       []string{"https://app.example.com"},
+})
+
 // For an organization an AI agent opened over MCP: a link for a person to claim it.
 // 409 already_claimed, 404 not_agent_account.
 link, err := org.Organization.ClaimLink(ctx) // link.ClaimURL
@@ -634,6 +649,12 @@ Users with any identifier, list filters and identifiers:
 // Give at least one of Email, Phone, Username (else missing_identifier, nothing sent).
 user, err = admin.Users.Create(ctx, "app_123", foxlogin.CreateUserInput{
 	Phone: "+905321234567", PhoneVerified: true, Username: "ece_k", Country: "TR",
+})
+
+// A guest account: username, password and country only (no email or phone). The app then
+// signs in with SignIn(ctx, foxlogin.SignInInput{Identifier: "player_42", Password: pw}).
+user, err = admin.Users.Create(ctx, "app_123", foxlogin.CreateUserInput{
+	Username: "player_42", Password: pw, Country: "TR",
 })
 
 no := false
@@ -731,7 +752,7 @@ Identifier codes have constants and `foxlogin.HasCode(err, code)` checks them:
 `CodeRequirementsPending` (403), `CodeStrongFactorRequired` (403, `Factors()`),
 `CodeLinkStale` (410), `CodeIdentifierTaken`, `CodeIdentifierChangeRequired`,
 `CodeLastIdentifier`, `CodeRequiredIdentifier` (409), `CodeIdentifiersFrozen` (423),
-`CodeLabelsNotAllowed`, `CodeGuestDisabled`, `CodePlanLimit` (402),
+`CodeLabelsNotAllowed`, `CodePlanLimit` (402),
 `CodeCustomFieldNotDeletable`, and the local `CodeMissingIdentifier`, `CodeInvalidEmail`,
 `CodeInvalidPhone`, `CodeInvalidUsername`.
 

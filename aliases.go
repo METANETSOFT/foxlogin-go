@@ -70,7 +70,6 @@ type (
 	LocateInput                   = frontend.LocateInput
 	LocateResult                  = frontend.LocateResult
 	PKCE                          = frontend.PKCE
-	GuestSignUpInput              = frontend.GuestSignUpInput
 	PendingRequirements           = frontend.PendingRequirements
 	IdentifierList                = frontend.IdentifierList
 	IdentifierFactors             = frontend.IdentifierFactors
@@ -226,7 +225,6 @@ const (
 	CodeRequiredIdentifier       = frontend.CodeRequiredIdentifier
 	CodeIdentifiersFrozen        = frontend.CodeIdentifiersFrozen
 	CodeLabelsNotAllowed         = frontend.CodeLabelsNotAllowed
-	CodeGuestDisabled            = frontend.CodeGuestDisabled
 	CodeMissingIdentifier        = frontend.CodeMissingIdentifier
 	CodePlanLimit                = frontend.CodePlanLimit
 	CodeCustomFieldNotDeletable  = frontend.CodeCustomFieldNotDeletable
@@ -339,3 +337,14 @@ func NewStaticJWKS(jwksJSON []byte) (KeySource, error) { return server.NewStatic
 // NewJWKSKeySource returns a KeySource that fetches and caches a JWKS URL
 // (server.NewJWKSKeySource).
 func NewJWKSKeySource(url string) *JWKSKeySource { return server.NewJWKSKeySource(url) }
+
+// Nested settings of UpdateApplicationInput (package server).
+type (
+	UpdateApplicationIdentifiers   = server.UpdateApplicationIdentifiers
+	UpdateApplicationPassword      = server.UpdateApplicationPassword
+	UpdateApplicationLockout       = server.UpdateApplicationLockout
+	UpdateApplicationSession       = server.UpdateApplicationSession
+	UpdateApplicationPasswordReset = server.UpdateApplicationPasswordReset
+	UpdateApplicationSignUp        = server.UpdateApplicationSignUp
+	UpdateApplicationMFA           = server.UpdateApplicationMFA
+)

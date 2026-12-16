@@ -164,7 +164,7 @@ func TestAppConfigIdentifiersAndFieldModes(t *testing.T) {
 	}
 	id := cfg.Identifiers
 	if id == nil || id.Email != foxlogin.FieldOptional || id.Phone != foxlogin.FieldOptional || id.Username != foxlogin.FieldRequired ||
-		!id.Guest || id.DefaultCallingCode == nil || *id.DefaultCallingCode != "90" || !cfg.SignIn.SMS {
+		id.DefaultCallingCode == nil || *id.DefaultCallingCode != "90" || !cfg.SignIn.SMS {
 		t.Fatalf("identifiers = %+v", id)
 	}
 	if cfg.UserFields.Fields["email"].Mode != "optional" || cfg.UserFields.Fields["phone"].Mode != "off" {
@@ -347,7 +347,7 @@ func testUserJSON() map[string]any {
 	return m
 }
 
-func TestSignUpWithPhoneUsernameAndGuest(t *testing.T) {
+func TestSignUpWithPhoneAndUsername(t *testing.T) {
 	s, srv := newIdentifierServer(t)
 	s.on("POST /v1/client/sign_up", func(w http.ResponseWriter, r idCall) {
 		if r.Body["email"] == nil && r.Body["phone"] == nil {
@@ -361,14 +361,6 @@ func TestSignUpWithPhoneUsernameAndGuest(t *testing.T) {
 		writeJSON(w, 202, map[string]any{"status": "verification_sent", "channel": ch})
 	})
 	s.on("POST /v1/client/sign_up/verify", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, idSession(phoneUser(), "v1")) })
-	guest := false
-	s.on("POST /v1/client/sign_up/guest", func(w http.ResponseWriter, _ idCall) {
-		if !guest {
-			writeJSON(w, 403, map[string]any{"error": map[string]any{"code": "guest_disabled", "message": "x"}})
-			return
-		}
-		writeJSON(w, 200, idSession(phoneUser(), "g1"))
-	})
 	c := newIdentifierClient(t, srv)
 	ctx := context.Background()
 
@@ -413,17 +405,6 @@ func TestSignUpWithPhoneUsernameAndGuest(t *testing.T) {
 		t.Fatal("a refused sign-up was sent")
 	}
 
-	// Guests.
-	_, err = c.SignUpAsGuest(ctx, foxlogin.GuestSignUpInput{Country: "TR"})
-	assertCode(t, err, foxlogin.CodeGuestDisabled)
-	guest = true
-	g, err := c.SignUpAsGuest(ctx, foxlogin.GuestSignUpInput{Country: "TR"})
-	if err != nil || g.Status != "signed_in" {
-		t.Fatalf("guest = %+v, %v", g, err)
-	}
-	if b := s.to("/v1/client/sign_up/guest")[1].Body; b["country"] != "TR" || len(b) != 1 {
-		t.Fatalf("guest body = %v", b)
-	}
 }
 
 func TestSignInCodesResetAndLocateByIdentifier(t *testing.T) {

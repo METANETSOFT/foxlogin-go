@@ -243,34 +243,240 @@ func (s ApplicationsService) Get(ctx context.Context, appID string) (*Applicatio
 	return &out, nil
 }
 
-// UpdateApplicationSignIn is the sign-in part of UpdateApplicationInput. Nil fields are left
-// as they are.
+// UpdateApplicationSignIn is the sign_in part of UpdateApplicationInput. It is merged into the
+// stored value; nil fields are not sent and stay as they are. At least one way to sign in must
+// stay on (422 no_sign_in_method).
 type UpdateApplicationSignIn struct {
+	Password  *bool // password sign-in, sign-up and reset
+	EmailCode *bool // passwordless sign-in with an emailed code
+	MagicLink *bool // sign-in with a link sent by email
 	// Username lets password sign-in take the username (since contract 0.11). Turning it on
 	// needs the "username" user field on: 400 username_field_off otherwise.
 	Username *bool
+	// MergeSameEmail is chosen when the application is created; another value is
+	// 400 immutable_setting.
+	MergeSameEmail *bool
+	EmailDelivery  string // "foxlogin" or "api"; "" is not sent
+	SMS            *bool  // passwordless sign-in with an SMS code
+	SMSDelivery    string // "foxlogin" or "api"; "" is not sent
 }
 
-// UpdateApplicationInput is the payload for ApplicationsService.Update. Empty / nil fields are
-// not sent and are left as they are.
+// UpdateApplicationIdentifiers is the identifiers part of UpdateApplicationInput. Nil fields
+// are not sent. The multi_* options need Pro or higher (402 plan_limit).
+type UpdateApplicationIdentifiers struct {
+	MultiEmail    *bool
+	MultiPhone    *bool
+	MultiUsername *bool
+	// DefaultCallingCode is the country calling code (digits, e.g. "90") that turns a national
+	// number into E.164. A pointer to "" sends null and removes it.
+	DefaultCallingCode *string
+	// RecoveryOptional: only for username-only applications.
+	RecoveryOptional *bool
+}
+
+// UpdateApplicationPassword is the password policy (PasswordRules) of UpdateApplicationInput.
+// Nil fields are not sent.
+type UpdateApplicationPassword struct {
+	MinLength        *int // 8 to 128
+	RequireDigit     *bool
+	RequireMixedCase *bool
+	RequireSymbol    *bool
+	LeakedCheck      *bool // refuse passwords from known data breaches
+}
+
+// UpdateApplicationLockout is the automatic lock of password sign-in (Lockout) of
+// UpdateApplicationInput. Nil fields are not sent.
+type UpdateApplicationLockout struct {
+	Enabled       *bool
+	MaxAttempts   *int // 3 to 20
+	WindowMinutes *int // 1 to 1440
+	LockMinutes   *int // 1 to 1440
+}
+
+// UpdateApplicationSession is how long sessions last (SessionRules) of UpdateApplicationInput.
+// Nil fields are not sent.
+type UpdateApplicationSession struct {
+	LifetimeMinutes *int // 60 to 129600
+	// IdleTimeoutMinutes is 5 to 43200. A pointer to 0 sends null: no idle timeout.
+	IdleTimeoutMinutes *int
+}
+
+// UpdateApplicationPasswordReset is the password_reset part of UpdateApplicationInput.
+type UpdateApplicationPasswordReset struct {
+	Method string // "code" or "link"; "" is not sent
+	// RedirectURL must be one of redirect_urls. A pointer to "" sends null and removes it.
+	RedirectURL *string
+}
+
+// UpdateApplicationSignUp is the sign_up part of UpdateApplicationInput.
+type UpdateApplicationSignUp struct {
+	Mode string // "public" or "invitation_only"; "" is not sent
+}
+
+// UpdateApplicationMFA is the mfa part of UpdateApplicationInput. Nil fields are not sent.
+type UpdateApplicationMFA struct {
+	Policy        string // "off", "optional" or "required"; "" is not sent
+	RecoveryCodes *bool
+	SMS           *bool
+	Email         *bool
+}
+
+// UpdateApplicationInput is the payload for ApplicationsService.Update
+// (ApplicationUpdateInput of the API). Empty / nil fields are not sent and are left as they
+// are. The map fields are sent as given, under the API's names (see the API reference for
+// their keys): UserFields (user_fields), SignInRedirects (sign_in_redirects), SMS (sms),
+// Hosted (hosted), CountryRestriction (country_restriction, replaced as a whole), Providers
+// (providers), Captcha (captcha) and Passkeys (passkeys).
 type UpdateApplicationInput struct {
-	Name   string
-	SignIn *UpdateApplicationSignIn
+	Name string
+	// Description is shown on the application's card; a pointer to "" removes it.
+	Description *string
+	Region      string // must equal the application's entry region
+	Sector      string
+	TokenAlg    string // AlgEdDSA or AlgMLDSA44
+	UserFields  map[string]any
+	Identifiers *UpdateApplicationIdentifiers
+	SignIn      *UpdateApplicationSignIn
+	Password    *UpdateApplicationPassword
+	Lockout     *UpdateApplicationLockout
+	Session     *UpdateApplicationSession
+	// BlockDisposableEmail refuses addresses of disposable e-mail services (400 disposable_email).
+	BlockDisposableEmail *bool
+	PasswordReset        *UpdateApplicationPasswordReset
+	SignInRedirects      map[string]any
+	SignUp               *UpdateApplicationSignUp
+	MFA                  *UpdateApplicationMFA
+	// RedirectURLs replaces the whole list when non-nil; an empty non-nil slice sends [].
+	RedirectURLs []string
+	// AllowedOrigins are the browser origins allowed to use the publishable key (at most 20).
+	// Non-nil replaces the list; an empty non-nil slice sends [] and allows every origin.
+	AllowedOrigins     []string
+	SMS                map[string]any
+	Hosted             map[string]any
+	CountryRestriction map[string]any
+	Providers          map[string]any
+	Captcha            map[string]any
+	Passkeys           map[string]any
 }
 
-// Update changes an application's settings (PATCH /v1/applications/{appId}).
-func (s ApplicationsService) Update(ctx context.Context, appID string, in UpdateApplicationInput) (*Application, error) {
+func setPtr[T any](body map[string]any, key string, v *T) {
+	if v != nil {
+		body[key] = *v
+	}
+}
+
+// setNullable sends null for a pointer to the zero value, the value otherwise.
+func setNullable[T comparable](body map[string]any, key string, v *T) {
+	if v == nil {
+		return
+	}
+	var zero T
+	if *v == zero {
+		body[key] = nil
+	} else {
+		body[key] = *v
+	}
+}
+
+func setMap(body map[string]any, key string, v map[string]any) {
+	if v != nil {
+		body[key] = v
+	}
+}
+
+func (in UpdateApplicationInput) body() map[string]any {
 	body := map[string]any{}
 	core.SetIf(body, "name", in.Name)
-	if in.SignIn != nil {
-		signIn := map[string]any{}
-		if in.SignIn.Username != nil {
-			signIn["username"] = *in.SignIn.Username
-		}
-		body["sign_in"] = signIn
+	setPtr(body, "description", in.Description)
+	core.SetIf(body, "region", in.Region)
+	core.SetIf(body, "sector", in.Sector)
+	core.SetIf(body, "token_alg", in.TokenAlg)
+	setMap(body, "user_fields", in.UserFields)
+	if v := in.Identifiers; v != nil {
+		m := map[string]any{}
+		setPtr(m, "multi_email", v.MultiEmail)
+		setPtr(m, "multi_phone", v.MultiPhone)
+		setPtr(m, "multi_username", v.MultiUsername)
+		setNullable(m, "default_calling_code", v.DefaultCallingCode)
+		setPtr(m, "recovery_optional", v.RecoveryOptional)
+		body["identifiers"] = m
 	}
+	if v := in.SignIn; v != nil {
+		m := map[string]any{}
+		setPtr(m, "password", v.Password)
+		setPtr(m, "email_code", v.EmailCode)
+		setPtr(m, "magic_link", v.MagicLink)
+		setPtr(m, "username", v.Username)
+		setPtr(m, "merge_same_email", v.MergeSameEmail)
+		core.SetIf(m, "email_delivery", v.EmailDelivery)
+		setPtr(m, "sms", v.SMS)
+		core.SetIf(m, "sms_delivery", v.SMSDelivery)
+		body["sign_in"] = m
+	}
+	if v := in.Password; v != nil {
+		m := map[string]any{}
+		setPtr(m, "min_length", v.MinLength)
+		setPtr(m, "require_digit", v.RequireDigit)
+		setPtr(m, "require_mixed_case", v.RequireMixedCase)
+		setPtr(m, "require_symbol", v.RequireSymbol)
+		setPtr(m, "leaked_check", v.LeakedCheck)
+		body["password"] = m
+	}
+	if v := in.Lockout; v != nil {
+		m := map[string]any{}
+		setPtr(m, "enabled", v.Enabled)
+		setPtr(m, "max_attempts", v.MaxAttempts)
+		setPtr(m, "window_minutes", v.WindowMinutes)
+		setPtr(m, "lock_minutes", v.LockMinutes)
+		body["lockout"] = m
+	}
+	if v := in.Session; v != nil {
+		m := map[string]any{}
+		setPtr(m, "lifetime_minutes", v.LifetimeMinutes)
+		setNullable(m, "idle_timeout_minutes", v.IdleTimeoutMinutes)
+		body["session"] = m
+	}
+	setPtr(body, "block_disposable_email", in.BlockDisposableEmail)
+	if v := in.PasswordReset; v != nil {
+		m := map[string]any{}
+		core.SetIf(m, "method", v.Method)
+		setNullable(m, "redirect_url", v.RedirectURL)
+		body["password_reset"] = m
+	}
+	setMap(body, "sign_in_redirects", in.SignInRedirects)
+	if v := in.SignUp; v != nil {
+		m := map[string]any{}
+		core.SetIf(m, "mode", v.Mode)
+		body["sign_up"] = m
+	}
+	if v := in.MFA; v != nil {
+		m := map[string]any{}
+		core.SetIf(m, "policy", v.Policy)
+		setPtr(m, "recovery_codes", v.RecoveryCodes)
+		setPtr(m, "sms", v.SMS)
+		setPtr(m, "email", v.Email)
+		body["mfa"] = m
+	}
+	if in.RedirectURLs != nil {
+		body["redirect_urls"] = in.RedirectURLs
+	}
+	if in.AllowedOrigins != nil {
+		body["allowed_origins"] = in.AllowedOrigins
+	}
+	setMap(body, "sms", in.SMS)
+	setMap(body, "hosted", in.Hosted)
+	setMap(body, "country_restriction", in.CountryRestriction)
+	setMap(body, "providers", in.Providers)
+	setMap(body, "captcha", in.Captcha)
+	setMap(body, "passkeys", in.Passkeys)
+	return body
+}
+
+// Update changes an application's settings (PATCH /v1/applications/{appId}); only the fields
+// set in the input are sent.
+func (s ApplicationsService) Update(ctx context.Context, appID string, in UpdateApplicationInput) (*Application, error) {
 	var out Application
-	if err := s.c.call(ctx, http.MethodPatch, appPath(appID), body, &out); err != nil {
+	if err := s.c.call(ctx, http.MethodPatch, appPath(appID), in.body(), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

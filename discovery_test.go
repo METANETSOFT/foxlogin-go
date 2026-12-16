@@ -550,7 +550,7 @@ func TestDiscoveryVerifyTokenUsesTheDocumentsKeySetsAndIssuer(t *testing.T) {
 	f.doc, f.etag = d, "v2"
 	f.mu.Unlock()
 	foxlogin.AgeSharedDiscovery(client, "", 31*time.Second)
-	claims, err := foxlogin.VerifyToken(ctx, token, foxlogin.VerifyOptions{HTTPClient: client})
+	claims, err := foxlogin.VerifyToken(ctx, token, foxlogin.VerifyOptions{HTTPClient: client, MultiApp: true})
 	if err != nil || claims.Subject != "usr_us_1" {
 		t.Fatalf("claims = %+v, %v", claims, err)
 	}
@@ -563,9 +563,9 @@ func TestDiscoveryVerifyTokenUsesTheDocumentsKeySetsAndIssuer(t *testing.T) {
 	}
 	// The issuer is the document's: the default one is now refused, an explicit option wins.
 	other := sign("https://api.foxlogin.app")
-	_, err = foxlogin.VerifyToken(ctx, other, foxlogin.VerifyOptions{HTTPClient: client})
+	_, err = foxlogin.VerifyToken(ctx, other, foxlogin.VerifyOptions{HTTPClient: client, MultiApp: true})
 	eq(t, "default issuer", code(err), "invalid_token")
-	if _, err := foxlogin.VerifyToken(ctx, other, foxlogin.VerifyOptions{HTTPClient: client, Issuer: "https://api.foxlogin.app"}); err != nil {
+	if _, err := foxlogin.VerifyToken(ctx, other, foxlogin.VerifyOptions{HTTPClient: client, Issuer: "https://api.foxlogin.app", MultiApp: true}); err != nil {
 		t.Fatal(err)
 	}
 	// An unknown kid within 30 s of the last read does not read the document again.
@@ -573,7 +573,7 @@ func TestDiscoveryVerifyTokenUsesTheDocumentsKeySetsAndIssuer(t *testing.T) {
 	stray := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{"iss": "https://id.foxlogin.app", "sub": "u", "exp": time.Now().Add(time.Minute).Unix()})
 	stray.Header["kid"] = "nobody"
 	strayToken, _ := stray.SignedString(priv)
-	_, err = foxlogin.VerifyToken(ctx, strayToken, foxlogin.VerifyOptions{HTTPClient: client})
+	_, err = foxlogin.VerifyToken(ctx, strayToken, foxlogin.VerifyOptions{HTTPClient: client, MultiApp: true})
 	eq(t, "unknown kid", code(err), "invalid_token")
 	eq(t, "document reads after an unknown kid", len(f.docs()), reads)
 }

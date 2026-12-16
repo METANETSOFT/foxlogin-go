@@ -199,8 +199,6 @@ type AppIdentifiers struct {
 	Email    string `json:"email"`
 	Phone    string `json:"phone"`
 	Username string `json:"username"`
-	// Guest: SignUpAsGuest is on.
-	Guest bool `json:"guest"`
 	// DefaultCallingCode is the calling code (digits, e.g. "90") a national number typed in
 	// the sign-in box gets, or nil.
 	DefaultCallingCode *string `json:"default_calling_code"`
@@ -235,8 +233,8 @@ type AppConfig struct {
 		// SMS: sign-in with a code texted to the phone is on.
 		SMS bool `json:"sms,omitempty"`
 	} `json:"sign_in"`
-	// Identifiers says which identifiers sign-up takes, whether guests are on and the calling
-	// code of the sign-in box. Nil on older servers.
+	// Identifiers says which identifiers sign-up takes and the calling code of the sign-in
+	// box. Nil on older servers.
 	Identifiers *AppIdentifiers `json:"identifiers,omitempty"`
 	// SignUp.Mode is "public" or "invitation_only" (hide the sign-up form; people join with
 	// AcceptInvitation). Nil on older servers.
