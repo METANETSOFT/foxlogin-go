@@ -1,9 +1,10 @@
-package foxlogin
+package core
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,10 +53,10 @@ type errorEnvelope struct {
 	} `json:"error"`
 }
 
-// doRequest performs a JSON HTTP request and decodes the response into out (which may be nil
+// DoRequest performs a JSON HTTP request and decodes the response into out (which may be nil
 // for calls with no response body, such as sign-out). It is shared by the client and admin
 // parts of the SDK.
-func doRequest(ctx context.Context, client *http.Client, method, url string, headers map[string]string, body any, out any) error {
+func DoRequest(ctx context.Context, client *http.Client, method, url string, headers map[string]string, body any, out any) error {
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
@@ -132,4 +133,78 @@ func doRequest(ctx context.Context, client *http.Client, method, url string, hea
 		}
 	}
 	return nil
+}
+
+// Error codes the identifier, requirements and link calls answer with. Compare with
+// Error.Code, or use HasCode.
+const (
+	// CodeStrongFactorRequired (403): adding, changing or removing an identifier needs an
+	// authenticator app, a passkey or recovery codes first; Details["factors"] lists them.
+	CodeStrongFactorRequired = "strong_factor_required"
+	// CodeLinkStale (410): the link was sent to a value the account no longer has.
+	CodeLinkStale = "link_stale"
+	// CodeRequirementsPending (403): the token belongs to a sign-in that still has
+	// requirements (Details["requirements"]); it is never a signed-in user.
+	CodeRequirementsPending = "requirements_pending"
+	// CodeIdentifierTaken (409): another account uses the value.
+	CodeIdentifierTaken = "identifier_taken"
+	// CodeIdentifierChangeRequired (409): identifiers are changed with the identifier calls,
+	// not the profile / user update.
+	CodeIdentifierChangeRequired = "identifier_change_required"
+	// CodeLastIdentifier (409): the user's last identifier cannot be removed.
+	CodeLastIdentifier = "last_identifier"
+	// CodeRequiredIdentifier (409): the last value of a required kind cannot be removed.
+	CodeRequiredIdentifier = "required_identifier"
+	// CodeIdentifiersFrozen (423): identifier changes are frozen after a dispute.
+	CodeIdentifiersFrozen = "identifiers_frozen"
+	// CodeLabelsNotAllowed (400): users cannot choose labels at sign-up.
+	CodeLabelsNotAllowed = "labels_not_allowed"
+	// CodeGuestDisabled (403): the application does not take guest accounts.
+	CodeGuestDisabled = "guest_disabled"
+	// CodeMissingIdentifier (400): give at least one email, phone or username.
+	CodeMissingIdentifier = "missing_identifier"
+	// CodePlanLimit (402): the plan does not allow it (for example a second value of a kind
+	// on the Free plan).
+	CodePlanLimit = "plan_limit"
+	// CodeCustomFieldNotDeletable (422): a custom field is deleted only after 30 days off.
+	CodeCustomFieldNotDeletable = "custom_field_not_deletable"
+	// CodeInvalidEmail, CodeInvalidPhone and CodeInvalidUsername (400): a malformed value.
+	CodeInvalidEmail    = "invalid_email"
+	CodeInvalidPhone    = "invalid_phone"
+	CodeInvalidUsername = "invalid_username"
+)
+
+// HasCode reports whether err is (or wraps) an *Error with this code.
+func HasCode(err error, code string) bool {
+	var fe *Error
+	return errors.As(err, &fe) && fe.Code == code
+}
+
+// Factors returns Details["factors"] as strings (strong_factor_required: the factors to
+// enable first; mfa calls: the factors the user can use). Nil when there are none.
+func (e *Error) Factors() []string {
+	return stringList(e.Details["factors"])
+}
+
+// Requirements returns Details["requirements"] as strings (requirements_pending). Nil when
+// there are none.
+func (e *Error) Requirements() []string {
+	return stringList(e.Details["requirements"])
+}
+
+func stringList(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		if s, ok := v.([]string); ok {
+			return s
+		}
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, x := range list {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

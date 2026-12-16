@@ -2,6 +2,199 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+Flexible sign-in identifiers: email, phone number or username, email may be missing;
+sign-in requirements; identifier changes.
+
+### Breaking changes
+
+- **`User.Email` is `*string`** (`nil` for a user without an email). Use `user.EmailAddress()`
+  for the old `string` behaviour. `User` also gains `Phone *string`, `PhoneVerified`,
+  `Username *string`, `Identifiers []Identifier` and `Frozen`.
+- **`SignUp` no longer requires an email.** Give any of `Email`, `Phone`, `Username`; with none
+  it returns `missing_identifier` before sending. `password` is sent only when set. The answer
+  is `verification_sent` with `Channel` (`"email"` or `"phone"`), or, for a username alone,
+  `SignIn` with the sign-in outcome.
+- **Restricted token pairs are never stored.** A sign-in, sign-up or refresh that answers
+  `status: "requirements"` keeps the user signed out: `SignInResult.Status ==
+  "requirements"` (or a `403 requirements_pending` error from a refresh, which also clears the
+  stored session), the token held only in `PendingRequirements()`.
+- **`VerifyToken` refuses tokens with a non-empty `req` claim** with `403
+  requirements_pending` (`Error.Requirements()`).
+- **No labels at sign-up.** The server dropped `label_groups` and refuses labels at sign-up
+  (`labels_not_allowed`); this SDK never sent them. Set labels from your backend with the new
+  `UsersService.SetLabels`.
+- `CreateUserInput` sends `email` / `email_verified` only when `Email` is set, and refuses an
+  input with no email, phone or username (`missing_identifier`).
+
+### Added
+
+- `SignInInput.Identifier`, `SendSignInCodeInput.Identifier` / `SignInWithCodeInput.Identifier`
+  (`POST /v1/client/sign_in/code` and `/code/verify`), `StartPasswordResetInput.Identifier`,
+  `ConfirmPasswordResetInput.Identifier`, `LocateInput.Identifier`, `StartSignUp` /
+  `CheckSignUpCode` / `CompleteSignUp` with phone or identifier; phone identifiers are located
+  by phone. `IdentifierKind(typed, defaultCallingCode)` and `HostForIdentifier`.
+- `SignUpInput.Phone`, `SignUpInput.Username`, `VerifySignUpInput.Phone` / `Identifier`,
+  `SignUpAsGuest` (`POST /v1/client/sign_up/guest`).
+- `AppConfig.Identifiers` (`Email`, `Phone`, `Username` modes, `Guest`, `DefaultCallingCode`),
+  `AppConfig.SignIn.SMS`, `CustomField.OffSince`; field mode `"on"` is read as `"optional"`.
+- Requirements: `TokenPair.Status`, `Requirements`, `Details`, `RequirementsToken`;
+  `SignInResult.Requirements`, `RequirementDetails`, `RequirementsToken`, `RequirementsUser`;
+  `PendingRequirements()`, `CompleteRequirements` (`POST /v1/client/requirements/complete`).
+  Profile and identifier calls use the requirements token while pending. `mfa.EnableTotp` /
+  `EnableSms` report `RequirementsPending` instead of losing recovery codes.
+- Identifier changes: `ListIdentifiers`, `StartIdentifierChange`, `SubmitOldCode`,
+  `PasskeyOptionsForChange`, `SubmitFactor`, `ConfirmIdentifierChange`,
+  `ResendIdentifierChangeCode`, `CancelIdentifierChange`, `MakeIdentifierPrimary`,
+  `DisputeIdentifierChange`, `RestoreIdentifierDispute`.
+- `SessionClaims.PhoneNumber`, `PhoneNumberVerified`, `PreferredUsername`, `Req`.
+- Management API: `CreateUserInput.Phone`, `Username`, `PhoneVerified`, `Profile`;
+  `UsersService.List` (`ListUsersInput` filters incl. `EmailVerified` / `PhoneVerified` and
+  `key:value` labels), `SetLabels`, `ListIdentifiers`, `AddIdentifier`, `UpdateIdentifier`,
+  `DeleteIdentifier` (202 `approval_requested` → `ApprovalRequested()`), `Unfreeze`;
+  `FoxLoginServer.Links.Verify` (`POST /v1/links/verify`).
+- Error codes and `HasCode`: `requirements_pending`, `strong_factor_required` (`Factors()`),
+  `link_stale`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
+  `invalid_username`.
+- Discovery: built-in operations for the new client, user, identifier and link endpoints.
+
+### Earlier in this release
+
+SDK contract 0.11: username sign-in, server-side token verification, claim links.
+
+- **Frontend and server entry points.** `github.com/METANETSOFT/foxlogin-go/frontend`
+  (`FoxLoginFrontend`, `frontend.New`, `frontend.Options`): the core end-user client.
+  `github.com/METANETSOFT/foxlogin-go/server` (`FoxLoginServer`, `server.New`,
+  `server.Options`, `VerifyToken`): the Management API client and token verification;
+  `AdminClient`, `AdminOptions` and `NewAdminClient` stay as its earlier names. Social sign-in,
+  magic links, passkeys, 2FA setup and step-up, SMS sign-in, the hosted pages and invitations
+  are the packages `frontend/social`, `frontend/magiclink`, `frontend/passkeys`,
+  `frontend/mfa`, `frontend/sms`, `frontend/hosted` and `frontend/invitations`: functions that
+  take the core client, linked only when imported. `social.HandleRedirect` handles social
+  returns only and `magiclink.HandleRedirect` magic-link returns. The root package keeps every
+  name: `foxlogin.Client` embeds `*frontend.FoxLoginFrontend` and has every feature as a
+  method (its `HandleRedirect` handles both kinds of return); the other names are aliases of
+  the same types.
+- **`FOXLOGIN_BASE_URL` environment variable** (`BaseURLEnv`, `EnvBaseURL`): the deployment
+  root (e.g. `https://api-staging.foxlogin.app`) where the discovery document is read, for
+  `NewClient` (region hosts then come from the document), `NewAdminClient` (also the Management
+  API base) and `VerifyToken`. Explicit `BaseURL` / `DiscoveryURL` options win.
+- **Username sign-in.** `SignInInput.Identifier` sends `{identifier, password}`: the email, or
+  the username where the application's `sign_in.username` is on (`AppConfig.SignIn.Username`,
+  new). An identifier without `@` is located as a username (`POST /v1/client/locate
+  {"username"}`, cached) when that setting is on, else it goes to the entry host. `Email` keeps
+  working and still sends `email`.
+- **`Client.Locate`** (`LocateInput`, `LocateResult`): the region of a user by email, phone or
+  username.
+- **`AdminClient.Tokens.Verify`**: `POST /v1/applications/{appId}/tokens/verify` (scope
+  `users:read`), returns `TokenVerification` (`Valid`, `Alg`, `Claims`). Server only (refused
+  with `403 secret_key_in_browser` from a browser or app); local `VerifyToken` (EdDSA and
+  ML-DSA-44 via `github.com/cloudflare/circl`) stays the default.
+- **`CreateApplicationInput.TokenAlg`** (`token_alg`: `EdDSA` or `ML-DSA-44`), sent only when
+  set.
+- **`ApplicationsService.Update`** (`PATCH /v1/applications/{appId}`) with
+  `UpdateApplicationInput{Name, SignIn: &UpdateApplicationSignIn{Username}}`;
+  `Application.SignIn` holds the settings the API returns.
+- **`AdminClient.Organization.ClaimLink`**: `POST /v1/claim-link` (organization key) returns
+  the `claim_url` for an organization an AI agent opened over MCP.
+- Built-in operations `applications.tokens.verify`, `applications.update` and
+  `organization.claim_link` for discovery.
+- README: an AI agent can start with the MCP server at `https://api.foxlogin.app/mcp` (tool
+  `create_account`, no key).
+
+## [0.11.0-beta.1] - 2026-12-11
+
+Pre-release (tag `v0.11.0-beta.1`): SDK contract 0.11, hosts and paths come from the
+deployment's discovery document.
+
+- **Discovery.** Every call looks its operation up in
+  `GET /.well-known/foxlogin-configuration` (method, path, kind of server) and goes to the host
+  the document names: region hosts, the Management API, the key sets. A region or path added
+  later is used without updating the module. The document is read on first use, kept for its
+  `max-age` (memory, and the session `Storage` in `Client`) and revalidated with
+  `If-None-Match`. When it cannot be read the last good copy is used, and without one the
+  built-in hosts and paths; a document naming a host outside `foxlogin.app` is ignored.
+- **New options** `DiscoveryURL` and `AllowedHosts` (`ClientOptions`, `AdminOptions`,
+  `VerifyOptions`); `BaseURL` now also reads the document from that host and trusts it. `http`
+  only for localhost. `VerifyOptions` also gets `Issuer` and `HTTPClient`.
+- **New methods.** `Client.Request`, `Client.OperationURL`, `Client.GetDiscovery`;
+  `AdminClient.Request`, `AdminClient.GetDiscovery`; types `DiscoveryDocument`,
+  `RequestOptions`.
+- **VerifyToken** loads the key set of every region the document lists (`jwks_uris`) and
+  checks `iss` against the document's `issuer`; an unknown `kid` reads the document again
+  first (at most every 30 seconds). With `JWKSURL` or `Keys` no document is read and the
+  issuer is `https://api.foxlogin.app` unless `Issuer` says otherwise.
+- `AdminOptions.BaseURL` still pins the Management API host; without it the host is the
+  document's `management_api`.
+- The URL builders (`HostedSignInURL`, `OAuthSignInURL`, `GoogleSignInURL`) return at once, so
+  they use the document already read (or the built-ins before the first read).
+
+## [0.10.0-beta.1] - 2026-12-10
+
+Pre-release (tag `v0.10.0-beta.1`): it follows server features that are not on the production
+service yet. Brings the Go SDK up to the JavaScript SDK 0.10.0-beta.1.
+
+- Calls after sign-in go to the account's region: refresh, sign-out, profile, two-factor
+  setup, step-up, passkeys and SMS go to the host of the region the account lives in (the
+  user's `region`, else the token's `rgn`, else the `usr_<region>_` id), whichever host the
+  sign-in went to. Before, a stored session could keep the entry host (EU) for an account in
+  TR and those calls were refused (`401 invalid_token`; a refused refresh signed out). A
+  `409 wrong_region` on such a call is followed once and its host remembered. New
+  `AccountHost(ctx)`: that host, for your own calls with the access token.
+
+### Added
+
+- **Token verification.** `VerifyToken` picks the key by the token's `kid` from a key set with
+  several keys and accepts ML-DSA-44 tokens (FIPS 204, RFC 9964, JWK type `AKP`) next to EdDSA,
+  for applications that set `token_alg`. A token whose `alg` is not the algorithm of its key is
+  refused. ML-DSA-44 is checked by `github.com/cloudflare/circl` (new dependency). New
+  `VerifyOptions.Algorithm` (`AlgEdDSA`, `AlgMLDSA44`): set it to your application's
+  `token_alg` to refuse a token signed with the other algorithm. New `VerificationKey`,
+  `VerificationKeySource` and `NewStaticJWKS` (a fixed key set with both key types).
+- **Token claims.** `SessionClaims` has the optional `AMR`, `AuthTime`, `MFA`, `MFATime`,
+  `Email` and `EmailVerified`. `RequireFreshAuth(claims, FreshAuthOptions{MaxAge, MFA,
+  MFAMaxAge})` returns `step_up_required` (403, `Details["factor"]`) before a sensitive
+  action; `Client.StepUp` gets the fresh token (the refresh token is kept).
+- **Sign-up in steps:** `StartSignUp`, `CheckSignUpCode`, `CompleteSignUp`.
+- **Password reset by link:** `StartPasswordResetInput.RedirectURL` (result `link_sent`),
+  `CheckPasswordResetLink`, `ConfirmPasswordResetLink`.
+- **Passkeys:** `StartPasskeyRegistration` / `FinishPasskeyRegistration`, `ListPasskeys`,
+  `RenamePasskey`, `DeletePasskey`, `StartPasskeySignIn` / `FinishPasskeySignIn`,
+  `StartPasskeyMfa` / `FinishPasskeyMfa`. Your page runs the browser prompt; the SDK carries
+  the JSON. `SignInResult.Factors` lists the second factors when the server sends them.
+- **Invitations:** `LookupInvitation`, `AcceptInvitation`; `AdminClient.Invitations`
+  (`Create`, `Bulk`, `List`, `Get`, `Revoke`, `Resend`).
+- **More providers:** `OAuthSignInURL` for Microsoft, GitHub and Apple (and Google; any other
+  provider fails with `invalid_provider` before a request); `HandleRedirect` handles all of
+  them and magic links (`SendMagicLink`, `SignInWithMagicLink`). `AdminClient.Providers`
+  (`List`, `Get`, `Update`).
+- **SMS as a second factor:** `SendMfaSmsCode`, `VerifyMfaInput.Factor` (`"sms"`),
+  `SetupSmsMfa`, `EnableSmsMfa`, `SendSmsMfaCode`, `RemoveSmsMfa`.
+- **Hosted sign-in pages:** `NewPKCE`, `HostedSignInURL`, `HandleHostedRedirect` (S256 PKCE
+  and a state check), `ExchangeHostedCode` (at the region of `fox_region`),
+  `HostedSignOutURL`.
+- `AdminClient.Users`: `Batch`, `ListPasskeys`, `DeletePasskey`.
+
+### Changed
+
+- `VerifyToken` now also refuses a token without a `kid` or without `sub` (Fox Login never
+  issued such tokens). The error for a provider sign-in that did not finish no longer says
+  "Google". Every other existing call and result is unchanged.
+### Changed (breaking)
+
+- **Labels are a string or a list of strings.** New `Labels` (`map[string]LabelValue`) and
+  `LabelValue`, built with `Label("a")` or `LabelList("a", "b")` and read with `Value()`,
+  `Values()`, `Has()`, `IsList()`, `String()`; `StringLabels(map[string]string)` converts an old
+  map. `User.Labels`, `InvitationInfo.Labels`, `UserInvitation.Labels`, `SessionClaims.Labels`,
+  `CreateUserInput.Labels`, `CreateInvitationInput.Labels` and `BulkInvitationsInput.Labels`
+  were `map[string]string` and are now `Labels`. Before, decoding a user, an invitation or a
+  token with a list-valued label (a label group with selection "multiple") returned an error.
+  Migration: `Labels: foxlogin.StringLabels(m)` or `foxlogin.Labels{"k": foxlogin.Label("v")}`
+  to write, `u.Labels["k"].String()` to read.
+
 ## [0.9.0] - 2026-12-04
 
 This release covers the JavaScript SDK 0.7.0, 0.8.0 and 0.9.0 (this SDK skipped 0.7.0 and

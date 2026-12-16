@@ -27,7 +27,7 @@ func TestVerifyTokenAcceptsEdDSAAndRejectsOthers(t *testing.T) {
 			Region:        "EU",
 			ApplicationID: "app_1",
 			SessionID:     "ses_1",
-			Labels:        map[string]string{},
+			Labels:        foxlogin.Labels{},
 			RegisteredClaims: jwt.RegisteredClaims{
 				Issuer:    iss,
 				Subject:   "usr_eu_1",

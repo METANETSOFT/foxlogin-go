@@ -21,16 +21,18 @@ func testUser() foxlogin.User {
 	return foxlogin.User{
 		ID:            "usr_eu_1",
 		Region:        "EU",
-		Email:         "a@b.com",
+		Email:         strPtr("a@b.com"),
 		EmailVerified: true,
 		Name:          nil,
 		Country:       "DE",
 		Status:        "active",
-		Labels:        map[string]string{},
+		Labels:        foxlogin.Labels{},
 		CreatedAt:     "2026-12-02T00:00:00Z",
 		LastSignInAt:  nil,
 	}
 }
+
+func strPtr(s string) *string { return &s }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -256,6 +258,10 @@ func TestErrorsCarryCodeStatusAndRetryAfter(t *testing.T) {
 func TestPasswordlessAndResetCallsHitTheRightPathsAndStoreTheSession(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == foxlogin.DiscoveryPath { // a server without discovery: the built-ins
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/client/locate" && r.URL.Path != "/v1/client/app" { // routing lookups
 			paths = append(paths, r.URL.Path)
 		}
@@ -387,6 +393,10 @@ func TestGoogleStartURLCodeExchangeCountryStepAndAppConfig(t *testing.T) {
 	var bodies []map[string]any
 	var methods, headers []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == foxlogin.DiscoveryPath { // a server without discovery: the built-ins
+			http.NotFound(w, r)
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		bodies = append(bodies, body)
