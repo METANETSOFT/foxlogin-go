@@ -56,12 +56,12 @@ const (
 
 // Steps of an identifier change (IdentifierChangeStep.Step).
 const (
-	// StepOldCode: the code sent to the value being changed or deleted (for an add, to a
-	// verified channel); SubmitOldCode.
+	// StepOldCode is legacy: only changes started before 2026-12-15 carry it (a code sent to
+	// the old value); the server no longer creates it. SubmitOldCode.
 	StepOldCode = "old_code"
 	// StepFactor: an authenticator app code, a recovery code or a passkey; SubmitFactor.
 	StepFactor = "factor"
-	// StepNewCode: the code sent to the new value once the other steps are done;
+	// StepNewCode: the code sent to the new value (email, phone) once the factor is done;
 	// ConfirmIdentifierChange.
 	StepNewCode = "new_code"
 )
@@ -107,8 +107,9 @@ type StartIdentifierChangeInput struct {
 }
 
 // StartIdentifierChange starts adding, changing or deleting one of the signed-in user's
-// identifiers (POST /v1/client/identifiers/changes). The answer lists the steps: the old-value
-// code is sent at once when the change needs it. Errors: 403 strong_factor_required (enable
+// identifiers (POST /v1/client/identifiers/changes). The answer lists the steps: factor then
+// new_code for an email or phone add/change, factor only for a delete or a username. Nothing is
+// sent to the old value. Errors: 403 strong_factor_required (enable
 // an authenticator app or a passkey first), 423 identifiers_frozen, 409 last_identifier /
 // required_identifier / identifier_taken, 402 plan_limit, 400 invalid_email / invalid_phone /
 // invalid_username.
@@ -150,8 +151,11 @@ func changeOf(raw json.RawMessage) *IdentifierChange {
 	return nil
 }
 
-// SubmitOldCode sends the code that went to the old value (step old_code). It returns the
-// change with its steps.
+// SubmitOldCode sends the code that went to the old value (legacy step old_code). It returns
+// the change with its steps.
+//
+// Deprecated: the server no longer creates the old_code step; only changes started before
+// 2026-12-15 carry one. New changes run factor then new_code.
 func (c *FoxLoginFrontend) SubmitOldCode(ctx context.Context, changeID, code string) (*IdentifierChange, error) {
 	return c.changeCall(ctx, http.MethodPost, changePath(changeID, "/old_code"), map[string]any{"code": code})
 }
@@ -194,8 +198,8 @@ func (f StrongFactorInput) body() map[string]any {
 	return body
 }
 
-// SubmitFactor passes the factor step of a change with a strong factor. When the old-code and
-// factor steps are done, Fox Login sends the code to the new value.
+// SubmitFactor passes the factor step of a change with a strong factor. When the factor is done
+// and the change has a new_code step, Fox Login sends the code to the new value.
 func (c *FoxLoginFrontend) SubmitFactor(ctx context.Context, changeID string, factor StrongFactorInput) (*IdentifierChange, error) {
 	return c.changeCall(ctx, http.MethodPost, changePath(changeID, "/factor"), factor.body())
 }

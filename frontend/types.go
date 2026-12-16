@@ -81,21 +81,22 @@ const (
 
 // Error codes (Error.Code); see HasCode.
 const (
-	CodeStrongFactorRequired     = core.CodeStrongFactorRequired
-	CodeLinkStale                = core.CodeLinkStale
-	CodeRequirementsPending      = core.CodeRequirementsPending
-	CodeIdentifierTaken          = core.CodeIdentifierTaken
-	CodeIdentifierChangeRequired = core.CodeIdentifierChangeRequired
-	CodeLastIdentifier           = core.CodeLastIdentifier
-	CodeRequiredIdentifier       = core.CodeRequiredIdentifier
-	CodeIdentifiersFrozen        = core.CodeIdentifiersFrozen
-	CodeLabelsNotAllowed         = core.CodeLabelsNotAllowed
-	CodeMissingIdentifier        = core.CodeMissingIdentifier
-	CodePlanLimit                = core.CodePlanLimit
-	CodeCustomFieldNotDeletable  = core.CodeCustomFieldNotDeletable
-	CodeInvalidEmail             = core.CodeInvalidEmail
-	CodeInvalidPhone             = core.CodeInvalidPhone
-	CodeInvalidUsername          = core.CodeInvalidUsername
+	CodeStrongFactorRequired        = core.CodeStrongFactorRequired
+	CodeLinkStale                   = core.CodeLinkStale
+	CodeRequirementsPending         = core.CodeRequirementsPending
+	CodeIdentifierTaken             = core.CodeIdentifierTaken
+	CodeIdentifierChangeRequired    = core.CodeIdentifierChangeRequired
+	CodeIdentifierChange2FARequired = core.CodeIdentifierChange2FARequired
+	CodeLastIdentifier              = core.CodeLastIdentifier
+	CodeRequiredIdentifier          = core.CodeRequiredIdentifier
+	CodeIdentifiersFrozen           = core.CodeIdentifiersFrozen
+	CodeLabelsNotAllowed            = core.CodeLabelsNotAllowed
+	CodeMissingIdentifier           = core.CodeMissingIdentifier
+	CodePlanLimit                   = core.CodePlanLimit
+	CodeCustomFieldNotDeletable     = core.CodeCustomFieldNotDeletable
+	CodeInvalidEmail                = core.CodeInvalidEmail
+	CodeInvalidPhone                = core.CodeInvalidPhone
+	CodeInvalidUsername             = core.CodeInvalidUsername
 )
 
 // HasCode reports whether err is (or wraps) an *Error with this code.

@@ -12,6 +12,18 @@ All notable changes to this project are documented in this file.
   an empty non-nil slice allows every origin), `SMS`, `Hosted`, `Captcha`, `Passkeys` and the
   rest. Unset fields are not sent.
 
+### Identifier changes: strong factor instead of an old-value code
+
+- The server no longer sends a code to the old value. Adding or changing an email or phone runs
+  `factor` then `new_code`; deleting any identifier, or adding/changing a username, runs
+  `factor` only. Docs and examples updated.
+- `SubmitOldCode` is deprecated: it keeps working, but only changes started before 2026-12-15
+  carry an `old_code` step. `StepOldCode` stays for those legacy changes.
+- New `CodeIdentifierChange2FARequired` (`identifier_change_2fa_required`, 409): `UpdateProfile`
+  changing email, phone or username now answers this (was `identifier_change_required`), with
+  `Details["field"]`, `Details["factors"]` and `Details["steps"]`. `CodeIdentifierChangeRequired`
+  stays for the Management API user update (owners are not subject to 2FA).
+
 ### Security fix (fox-operations#3960): `ApplicationID` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

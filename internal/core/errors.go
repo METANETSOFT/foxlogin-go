@@ -148,9 +148,15 @@ const (
 	CodeRequirementsPending = "requirements_pending"
 	// CodeIdentifierTaken (409): another account uses the value.
 	CodeIdentifierTaken = "identifier_taken"
-	// CodeIdentifierChangeRequired (409): identifiers are changed with the identifier calls,
-	// not the profile / user update.
+	// CodeIdentifierChangeRequired (409, Management API): a user update cannot change
+	// identifiers; the owner uses the user identifier calls (no codes, no 2FA).
 	CodeIdentifierChangeRequired = "identifier_change_required"
+	// CodeIdentifierChange2FARequired (409, end user): the profile update cannot change email,
+	// phone or username; start an identifier change. Details["field"] ("email", "phone" or
+	// "username"), Details["factors"] (the strong factors the account has, e.g. "totp",
+	// "passkey", "recovery_code"; empty means set one up first) and Details["steps"]
+	// (["factor", "new_code"]).
+	CodeIdentifierChange2FARequired = "identifier_change_2fa_required"
 	// CodeLastIdentifier (409): the user's last identifier cannot be removed.
 	CodeLastIdentifier = "last_identifier"
 	// CodeRequiredIdentifier (409): the last value of a required kind cannot be removed.

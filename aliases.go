@@ -216,21 +216,22 @@ const (
 
 // Error codes (Error.Code); see HasCode.
 const (
-	CodeStrongFactorRequired     = frontend.CodeStrongFactorRequired
-	CodeLinkStale                = frontend.CodeLinkStale
-	CodeRequirementsPending      = frontend.CodeRequirementsPending
-	CodeIdentifierTaken          = frontend.CodeIdentifierTaken
-	CodeIdentifierChangeRequired = frontend.CodeIdentifierChangeRequired
-	CodeLastIdentifier           = frontend.CodeLastIdentifier
-	CodeRequiredIdentifier       = frontend.CodeRequiredIdentifier
-	CodeIdentifiersFrozen        = frontend.CodeIdentifiersFrozen
-	CodeLabelsNotAllowed         = frontend.CodeLabelsNotAllowed
-	CodeMissingIdentifier        = frontend.CodeMissingIdentifier
-	CodePlanLimit                = frontend.CodePlanLimit
-	CodeCustomFieldNotDeletable  = frontend.CodeCustomFieldNotDeletable
-	CodeInvalidEmail             = frontend.CodeInvalidEmail
-	CodeInvalidPhone             = frontend.CodeInvalidPhone
-	CodeInvalidUsername          = frontend.CodeInvalidUsername
+	CodeStrongFactorRequired        = frontend.CodeStrongFactorRequired
+	CodeLinkStale                   = frontend.CodeLinkStale
+	CodeRequirementsPending         = frontend.CodeRequirementsPending
+	CodeIdentifierTaken             = frontend.CodeIdentifierTaken
+	CodeIdentifierChangeRequired    = frontend.CodeIdentifierChangeRequired
+	CodeIdentifierChange2FARequired = frontend.CodeIdentifierChange2FARequired
+	CodeLastIdentifier              = frontend.CodeLastIdentifier
+	CodeRequiredIdentifier          = frontend.CodeRequiredIdentifier
+	CodeIdentifiersFrozen           = frontend.CodeIdentifiersFrozen
+	CodeLabelsNotAllowed            = frontend.CodeLabelsNotAllowed
+	CodeMissingIdentifier           = frontend.CodeMissingIdentifier
+	CodePlanLimit                   = frontend.CodePlanLimit
+	CodeCustomFieldNotDeletable     = frontend.CodeCustomFieldNotDeletable
+	CodeInvalidEmail                = frontend.CodeInvalidEmail
+	CodeInvalidPhone                = frontend.CodeInvalidPhone
+	CodeInvalidUsername             = frontend.CodeInvalidUsername
 )
 
 // HasCode reports whether err is (or wraps) an *Error with this code.

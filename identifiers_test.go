@@ -469,7 +469,7 @@ func TestIdentifierChangeFlow(t *testing.T) {
 	s.on("POST /v1/client/sign_in", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, idSession(phoneUser(), "at1")) })
 	change := func(done ...bool) map[string]any {
 		steps := []any{}
-		for i, name := range []string{"old_code", "factor", "new_code"} {
+		for i, name := range []string{"factor", "new_code"} {
 			steps = append(steps, map[string]any{"step": name, "done": i < len(done) && done[i]})
 		}
 		return map[string]any{"change": map[string]any{"id": "chg_1", "action": "change", "kind": "phone",
@@ -480,12 +480,11 @@ func TestIdentifierChangeFlow(t *testing.T) {
 			"factors": map[string]any{"totp": true, "passkey": false, "recovery_codes": true}, "frozen": false})
 	})
 	s.on("POST /v1/client/identifiers/changes", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 201, change()) })
-	s.on("POST /v1/client/identifiers/changes/chg_1/old_code", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, change(true)) })
 	s.on("POST /v1/client/identifiers/changes/chg_1/passkey/options", func(w http.ResponseWriter, _ idCall) {
 		writeJSON(w, 200, map[string]any{"passkey_token": "pkt_1", "options": map[string]any{"publicKey": map[string]any{}}})
 	})
-	s.on("POST /v1/client/identifiers/changes/chg_1/factor", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, change(true, true)) })
-	s.on("POST /v1/client/identifiers/changes/chg_1/resend", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, change(true, true)) })
+	s.on("POST /v1/client/identifiers/changes/chg_1/factor", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, change(true)) })
+	s.on("POST /v1/client/identifiers/changes/chg_1/resend", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, change(true)) })
 	s.on("POST /v1/client/identifiers/changes/chg_1/confirm", func(w http.ResponseWriter, _ idCall) {
 		u := phoneUser()
 		u["phone"] = "+905329999999"
@@ -518,15 +517,12 @@ func TestIdentifierChangeFlow(t *testing.T) {
 	ch, err := c.StartIdentifierChange(ctx, foxlogin.StartIdentifierChangeInput{
 		Action: foxlogin.IdentifierActionChange, Kind: foxlogin.IdentifierPhone, IdentifierID: "idn_1", Value: "+905329999999",
 	})
-	if err != nil || ch.ID != "chg_1" || len(ch.Steps) != 3 || ch.StepDone(foxlogin.StepOldCode) || ch.Factors[0] != "totp" {
+	if err != nil || ch.ID != "chg_1" || len(ch.Steps) != 2 || ch.Steps[0].Step != foxlogin.StepFactor || ch.StepDone(foxlogin.StepFactor) || ch.Factors[0] != "totp" {
 		t.Fatalf("change = %+v, %v", ch, err)
 	}
 	if b := s.to("/v1/client/identifiers/changes")[0].Body; b["action"] != "change" || b["kind"] != "phone" ||
 		b["identifier_id"] != "idn_1" || b["value"] != "+905329999999" {
 		t.Fatalf("start body = %v", b)
-	}
-	if ch, err = c.SubmitOldCode(ctx, "chg_1", "111111"); err != nil || !ch.StepDone(foxlogin.StepOldCode) {
-		t.Fatalf("old code = %+v, %v", ch, err)
 	}
 	opts, err := c.PasskeyOptionsForChange(ctx, "chg_1")
 	if err != nil || opts.PasskeyToken != "pkt_1" || !strings.Contains(string(opts.Options), "publicKey") {
@@ -600,7 +596,8 @@ func TestIdentifierErrorCodes(t *testing.T) {
 		writeJSON(w, a[0].(int), map[string]any{"error": map[string]any{"code": a[1], "message": "x", "details": a[2]}})
 	})
 	s.on("PATCH /v1/client/profile", func(w http.ResponseWriter, _ idCall) {
-		writeJSON(w, 409, map[string]any{"error": map[string]any{"code": "identifier_change_required", "message": "x"}})
+		writeJSON(w, 409, map[string]any{"error": map[string]any{"code": "identifier_change_2fa_required", "message": "x",
+			"details": map[string]any{"field": "phone", "factors": []string{"totp"}, "steps": []string{"factor", "new_code"}}}})
 	})
 	c := newIdentifierClient(t, srv)
 	ctx := context.Background()
@@ -634,7 +631,11 @@ func TestIdentifierErrorCodes(t *testing.T) {
 		}
 	}
 	_, err := c.UpdateProfile(ctx, foxlogin.UpdateProfileInput{Profile: map[string]any{"phone": "+905321234567"}})
-	assertCode(t, err, foxlogin.CodeIdentifierChangeRequired)
+	assertCode(t, err, foxlogin.CodeIdentifierChange2FARequired)
+	var pe *foxlogin.Error
+	if errors.As(err, &pe); pe.Status != 409 || pe.Details["field"] != "phone" || len(pe.Factors()) != 1 {
+		t.Fatalf("profile error = %+v", pe)
+	}
 	if foxlogin.HasCode(nil, foxlogin.CodeLinkStale) || foxlogin.HasCode(errors.New("x"), "x") {
 		t.Fatal("HasCode matched a non-Fox error")
 	}
@@ -804,5 +805,29 @@ func TestServerIdentifierCalls(t *testing.T) {
 	var li foxlogin.LinkVerification
 	if err := json.Unmarshal([]byte(`{"valid":true,"user_id":"u","identifier":"a@b.com"}`), &li); err != nil || li.Identifier.Value != "a@b.com" {
 		t.Fatalf("link = %+v, %v", li, err)
+	}
+}
+
+// A change started before 2026-12-15 may still carry an old_code step; the deprecated
+// SubmitOldCode keeps working for it.
+func TestLegacyChangeStillTakesTheOldCode(t *testing.T) {
+	s, srv := newIdentifierServer(t)
+	s.on("POST /v1/client/sign_in", func(w http.ResponseWriter, _ idCall) { writeJSON(w, 200, idSession(phoneUser(), "at1")) })
+	s.on("POST /v1/client/identifiers/changes/chg_1/old_code", func(w http.ResponseWriter, _ idCall) {
+		writeJSON(w, 200, map[string]any{"change": map[string]any{"id": "chg_1", "action": "change", "kind": "email",
+			"steps": []any{map[string]any{"step": "old_code", "done": true}, map[string]any{"step": "factor", "done": false},
+				map[string]any{"step": "new_code", "done": false}}}})
+	})
+	c := newIdentifierClient(t, srv)
+	ctx := context.Background()
+	if _, err := c.SignIn(ctx, foxlogin.SignInInput{Identifier: "ece_k", Password: "pw"}); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := c.SubmitOldCode(ctx, "chg_1", "111111")
+	if err != nil || !ch.StepDone(foxlogin.StepOldCode) || ch.StepDone(foxlogin.StepFactor) {
+		t.Fatalf("old code = %+v, %v", ch, err)
+	}
+	if b := s.to("/v1/client/identifiers/changes/chg_1/old_code")[0].Body; b["code"] != "111111" {
+		t.Fatalf("old code body = %v", b)
 	}
 }
