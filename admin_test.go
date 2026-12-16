@@ -66,6 +66,39 @@ func TestAdminSendsAPIKeyAndMaps409(t *testing.T) {
 	}
 }
 
+// Guests are ordinary username accounts the tenant's server creates: username, password and
+// country only, no email or phone.
+func TestAdminCreatesUsernameOnlyUser(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/applications/app_1/users" {
+			writeJSON(w, 404, nil)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		writeJSON(w, 201, testUser())
+	}))
+	defer srv.Close()
+
+	admin, err := foxlogin.NewAdminClient(foxlogin.AdminOptions{APIKey: "sk_live_x", BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Users.Create(context.Background(), "app_1", foxlogin.CreateUserInput{
+		Username: "player_42", Password: "s3cret-pw", Country: "TR",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if body["username"] != "player_42" || body["password"] != "s3cret-pw" || body["country"] != "TR" {
+		t.Fatalf("body = %v", body)
+	}
+	for _, k := range []string{"email", "email_verified", "phone", "phone_verified"} {
+		if _, ok := body[k]; ok {
+			t.Fatalf("body has %q: %v", k, body)
+		}
+	}
+}
+
 func TestAdminAcceptsSecretKeyAsBearer(t *testing.T) {
 	var gotAuth []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

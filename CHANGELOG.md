@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Application update carries every setting
+
+- `UpdateApplicationInput` carries every setting `PATCH /v1/applications/{app_id}` accepts:
+  `Description`, `Identifiers`, `Password`, `Lockout`, `Session`, `BlockDisposableEmail`,
+  `PasswordReset`, `SignInRedirects`, `SignUp`, `MFA`, `AllowedOrigins` (replaces the list,
+  an empty non-nil slice allows every origin), `SMS`, `Hosted`, `Captcha`, `Passkeys` and the
+  rest. Unset fields are not sent.
+
 ### Security fix (fox-operations#3960): `ApplicationID` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid
@@ -29,6 +37,16 @@ were not affected.
 
 Flexible sign-in identifiers: email, phone number or username, email may be missing;
 sign-in requirements; identifier changes.
+
+### Removed: guest sign-up
+
+- **`SignUpAsGuest` and `GuestSignUpInput` are removed** (`POST /v1/client/sign_up/guest` no
+  longer exists), together with `AppIdentifiers.Guest` (`identifiers.guest` from older servers
+  is ignored), the `client.sign_up.guest` discovery operation and `CodeGuestDisabled`. Guests
+  are now ordinary username accounts that your server creates with the secret key:
+  `admin.Users.Create(ctx, appID, foxlogin.CreateUserInput{Username: u, Password: pw, Country: "TR"})`
+  (no email or phone); the app then signs in with `SignIn` (`Identifier: u`, `Password: pw`).
+  `Identifier.Source` can still be `"guest"` on accounts made before.
 
 ### Breaking changes
 
@@ -58,9 +76,8 @@ sign-in requirements; identifier changes.
   `ConfirmPasswordResetInput.Identifier`, `LocateInput.Identifier`, `StartSignUp` /
   `CheckSignUpCode` / `CompleteSignUp` with phone or identifier; phone identifiers are located
   by phone. `IdentifierKind(typed, defaultCallingCode)` and `HostForIdentifier`.
-- `SignUpInput.Phone`, `SignUpInput.Username`, `VerifySignUpInput.Phone` / `Identifier`,
-  `SignUpAsGuest` (`POST /v1/client/sign_up/guest`).
-- `AppConfig.Identifiers` (`Email`, `Phone`, `Username` modes, `Guest`, `DefaultCallingCode`),
+- `SignUpInput.Phone`, `SignUpInput.Username`, `VerifySignUpInput.Phone` / `Identifier`.
+- `AppConfig.Identifiers` (`Email`, `Phone`, `Username` modes, `DefaultCallingCode`),
   `AppConfig.SignIn.SMS`, `CustomField.OffSince`; field mode `"on"` is read as `"optional"`.
 - Requirements: `TokenPair.Status`, `Requirements`, `Details`, `RequirementsToken`;
   `SignInResult.Requirements`, `RequirementDetails`, `RequirementsToken`, `RequirementsUser`;
@@ -79,7 +96,7 @@ sign-in requirements; identifier changes.
   `FoxLoginServer.Links.Verify` (`POST /v1/links/verify`).
 - Error codes and `HasCode`: `requirements_pending`, `strong_factor_required` (`Factors()`),
   `link_stale`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
-  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`,
   `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
   `invalid_username`.
 - Discovery: built-in operations for the new client, user, identifier and link endpoints.

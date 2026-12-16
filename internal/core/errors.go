@@ -159,8 +159,6 @@ const (
 	CodeIdentifiersFrozen = "identifiers_frozen"
 	// CodeLabelsNotAllowed (400): users cannot choose labels at sign-up.
 	CodeLabelsNotAllowed = "labels_not_allowed"
-	// CodeGuestDisabled (403): the application does not take guest accounts.
-	CodeGuestDisabled = "guest_disabled"
 	// CodeMissingIdentifier (400): give at least one email, phone or username.
 	CodeMissingIdentifier = "missing_identifier"
 	// CodePlanLimit (402): the plan does not allow it (for example a second value of a kind

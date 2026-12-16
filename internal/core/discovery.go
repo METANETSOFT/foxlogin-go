@@ -151,7 +151,6 @@ var builtinOperations = map[string]DiscoveryOperation{
 	"client.sign_up":                             {Method: "POST", Path: "/v1/client/sign_up", Server: "region"},
 	"client.sign_up.code":                        {Method: "POST", Path: "/v1/client/sign_up/code", Server: "region"},
 	"client.sign_up.complete":                    {Method: "POST", Path: "/v1/client/sign_up/complete", Server: "region"},
-	"client.sign_up.guest":                       {Method: "POST", Path: "/v1/client/sign_up/guest", Server: "region"},
 	"client.sign_up.start":                       {Method: "POST", Path: "/v1/client/sign_up/start", Server: "region"},
 	"client.sign_up.verify":                      {Method: "POST", Path: "/v1/client/sign_up/verify", Server: "region"},
 	"client.step_up":                             {Method: "POST", Path: "/v1/client/step_up", Server: "region"},

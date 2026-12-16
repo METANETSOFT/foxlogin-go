@@ -910,27 +910,6 @@ func (c *FoxLoginFrontend) SignUp(ctx context.Context, in SignUpInput) (*SignUpR
 	return &SignUpResult{Status: res.Status, SignIn: res}, nil
 }
 
-// GuestSignUpInput is the payload for SignUpAsGuest.
-type GuestSignUpInput struct {
-	// Country is an ISO 3166-1 alpha-2 code. Required.
-	Country string
-}
-
-// SignUpAsGuest creates a guest account (a random "guest-…" username, nothing to verify) and
-// signs in (POST /v1/client/sign_up/guest). The application must have guests on
-// (AppConfig.Identifiers.Guest), else 403 guest_disabled. The guest can add an email or a
-// phone later with StartIdentifierChange.
-func (c *FoxLoginFrontend) SignUpAsGuest(ctx context.Context, in GuestSignUpInput) (*SignInResult, error) {
-	body := map[string]any{"country": in.Country}
-	var resp signInResponse
-	first := c.hostOf(ctx, c.RegionForCountry(ctx, in.Country))
-	host, err := c.postFollowingRegion(ctx, first, "/v1/client/sign_up/guest", body, &resp)
-	if err != nil {
-		return nil, err
-	}
-	return c.outcome(ctx, host, resp)
-}
-
 // VerifySignUpInput is the payload for VerifySignUp: Email or Phone (where the code went), or
 // Identifier, and the Code.
 type VerifySignUpInput struct {

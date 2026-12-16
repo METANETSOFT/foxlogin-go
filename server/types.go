@@ -63,7 +63,6 @@ const (
 	CodeRequiredIdentifier       = core.CodeRequiredIdentifier
 	CodeIdentifiersFrozen        = core.CodeIdentifiersFrozen
 	CodeLabelsNotAllowed         = core.CodeLabelsNotAllowed
-	CodeGuestDisabled            = core.CodeGuestDisabled
 	CodeMissingIdentifier        = core.CodeMissingIdentifier
 	CodePlanLimit                = core.CodePlanLimit
 	CodeCustomFieldNotDeletable  = core.CodeCustomFieldNotDeletable
