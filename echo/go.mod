@@ -3,7 +3,7 @@ module github.com/METANETSOFT/foxlogin-go/echo
 go 1.22.0
 
 require (
-	github.com/METANETSOFT/foxlogin-go v0.12.0
+	github.com/METANETSOFT/foxlogin-go v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/labstack/echo/v4 v4.13.3
 )

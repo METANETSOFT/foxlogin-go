@@ -3,7 +3,7 @@ module github.com/METANETSOFT/foxlogin-go/gin
 go 1.22.0
 
 require (
-	github.com/METANETSOFT/foxlogin-go v0.12.0
+	github.com/METANETSOFT/foxlogin-go v1.12.0
 	github.com/gin-gonic/gin v1.10.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 )
