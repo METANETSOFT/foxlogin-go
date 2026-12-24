@@ -143,6 +143,13 @@ const (
 	CodeStrongFactorRequired = "strong_factor_required"
 	// CodeLinkStale (410): the link was sent to a value the account no longer has.
 	CodeLinkStale = "link_stale"
+	// CodeLinkOtherBrowser (400): the magic link was opened where it was not asked for. Nobody
+	// is signed in and the link stays usable: open it in the browser or app that asked, or
+	// enter the code from the same email there.
+	CodeLinkOtherBrowser = "link_other_browser"
+	// CodeMagicLinkNotStarted (Status 0, nothing was sent): this client has no live magic-link
+	// verifier. It did not ask for a link, or asked more than 15 minutes ago.
+	CodeMagicLinkNotStarted = "magic_link_not_started"
 	// CodeRequirementsPending (403): the token belongs to a sign-in that still has
 	// requirements (Details["requirements"]); it is never a signed-in user.
 	CodeRequirementsPending = "requirements_pending"

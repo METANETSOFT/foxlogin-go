@@ -763,10 +763,11 @@ func TestProvidersMagicLinkAndSmsSecondFactor(t *testing.T) {
 	if err != nil || r.Status != "link_sent" {
 		t.Fatalf("SendMagicLink = %+v, %v", r, err)
 	}
-	if got := rec.last(t, "/v1/client/sign_in/magic_link"); got.Body["email"] != "a@b.com" || got.Body["redirect_uri"] != "https://app.example/cb" {
+	if got := rec.last(t, "/v1/client/sign_in/magic_link"); got.Body["email"] != "a@b.com" || got.Body["redirect_uri"] != "https://app.example/cb" || len(got.Body) != 3 {
 		t.Fatalf("magic_link = %+v", got)
 	}
-	// The return signs in without a state: the link may be opened in another browser.
+	// A client that did not ask has no verifier: the token is sent alone and the server decides
+	// (see magiclink_test.go for link_other_browser).
 	c2, err := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL, RegionHosts: map[string]string{"EU": srv.URL}})
 	if err != nil {
 		t.Fatal(err)
