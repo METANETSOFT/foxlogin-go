@@ -92,8 +92,9 @@ type (
 
 // Magic links (package frontend/magiclink).
 type (
-	SendMagicLinkInput       = magiclink.SendInput
-	SignInWithMagicLinkInput = magiclink.SignInInput
+	SendMagicLinkInput           = magiclink.SendInput
+	SignInWithMagicLinkInput     = magiclink.SignInInput
+	SignInWithMagicLinkCodeInput = magiclink.SignInWithCodeInput
 )
 
 // Passkeys (package frontend/passkeys).
@@ -218,6 +219,8 @@ const (
 const (
 	CodeStrongFactorRequired        = frontend.CodeStrongFactorRequired
 	CodeLinkStale                   = frontend.CodeLinkStale
+	CodeLinkOtherBrowser            = frontend.CodeLinkOtherBrowser
+	CodeMagicLinkNotStarted         = frontend.CodeMagicLinkNotStarted
 	CodeRequirementsPending         = frontend.CodeRequirementsPending
 	CodeIdentifierTaken             = frontend.CodeIdentifierTaken
 	CodeIdentifierChangeRequired    = frontend.CodeIdentifierChangeRequired
@@ -287,7 +290,8 @@ func RegionFromPublishableKey(key string) (string, error) {
 // when the process exits. This is the default.
 func NewMemoryStorage() SessionStorage { return frontend.NewMemoryStorage() }
 
-// NewPKCE returns a random code verifier (43 characters) and its S256 challenge.
+// NewPKCE returns a random code verifier (43 characters) and its S256 challenge, for the hosted
+// pages and for magic links whose verifier the application keeps itself.
 func NewPKCE() (*PKCE, error) { return frontend.NewPKCE() }
 
 // IsValidEmail reports whether an email address is well formed (the server's check).

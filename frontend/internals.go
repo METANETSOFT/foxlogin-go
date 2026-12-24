@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"sync"
 
 	"github.com/METANETSOFT/foxlogin-go/internal/core"
 )
@@ -68,3 +69,6 @@ func (i internals) SessionID(ctx context.Context) (string, error) {
 	return i.c.session.SessionID, nil
 }
 func (i internals) Discovery() *core.Discovery { return i.c.discovery }
+func (i internals) Storage() SessionStorage    { return i.c.storage }
+func (i internals) StorageKey() string         { return i.c.storageKey }
+func (i internals) MagicLinkMu() *sync.Mutex   { return &i.c.magicLinkMu }

@@ -36,7 +36,7 @@ not import a feature package does not link it (`go list -deps` of a program that
 | Feature package | What | Functions |
 |---|---|---|
 | `frontend/social` | Google, Microsoft, GitHub, Apple; the social return page | `OAuthSignInURL`, `GoogleSignInURL`, `HandleRedirect`, `ExchangeGoogleCodeInRegion`, `CompleteGoogleSignUp` |
-| `frontend/magiclink` | sign-in links by email | `Send`, `SignIn`, `HandleRedirect` |
+| `frontend/magiclink` | sign-in links by email | `Send`, `SignIn`, `SignInWithCode`, `HandleRedirect`, `HandleRedirectWithVerifier` |
 | `frontend/passkeys` | passkeys (WebAuthn) | `StartRegistration`, `FinishRegistration`, `List`, `Rename`, `Delete`, `StartSignIn`, `FinishSignIn`, `StartMfa`, `FinishMfa` |
 | `frontend/mfa` | authenticator app, SMS second factor, step-up | `SetupTotp`, `EnableTotp`, `DisableTotp`, `SendSignInSmsCode`, `SetupSms`, `EnableSms`, `SendSmsCode`, `RemoveSms`, `StepUp` |
 | `frontend/sms` | sign-in with an SMS code | `SendCode`, `SignIn` |
@@ -377,7 +377,7 @@ if res.MFASetupRequired {
 `RecoveryCodes` is empty when the application turned recovery codes off. Without `MFAToken`
 these calls need a signed-in user (`signed_out`, 401, otherwise).
 
-### Sign-up in steps, reset links, magic links, more providers
+### Sign-up in steps, reset links, more providers
 
 ```go
 // Sign-up in three steps (email, code, then password and profile):
@@ -395,12 +395,63 @@ res, err = fox.ConfirmPasswordResetLink(ctx, foxlogin.ConfirmPasswordResetLinkIn
 
 // Microsoft, GitHub and Apple work like Google; HandleRedirect handles every return.
 u, err := fox.OAuthSignInURL(foxlogin.OAuthSignInURLInput{Provider: "github", RedirectURI: "https://your.app/auth/callback", State: state})
-
-// Magic link: the email's link returns to RedirectURI; HandleRedirect signs in (no state check,
-// the link may be opened in another browser).
-_, err = fox.SendMagicLink(ctx, foxlogin.SendMagicLinkInput{Email: email, RedirectURI: "https://your.app/auth/callback"})
 out, err := fox.HandleRedirect(ctx, req.URL.Query(), state)
 ```
+
+### Magic links
+
+`SendMagicLink` emails a sign-in link and a six-digit code. The link works once, for 15 minutes,
+and only where it was asked for: the SDK makes a PKCE verifier, sends its challenge with the
+request and the verifier with the sign-in.
+
+**Desktop app, CLI, mobile app: one client per user.** The client keeps the verifier in its
+session storage. Give it a storage that lasts, so a restarted app still finds it; the default
+keeps everything in memory.
+
+```go
+fox, err := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_abc123", Storage: storage})
+
+_, err = fox.SendMagicLink(ctx, foxlogin.SendMagicLinkInput{Email: email, RedirectURI: "https://your.app/auth/callback"})
+// The link opens RedirectURI with fox_magic and fox_region in the query:
+out, err := fox.HandleRedirect(ctx, returnURL.Query(), "")
+```
+
+Asking again keeps the verifier, so an earlier link still works.
+
+**Web backend: keep the verifier yourself.** One client instance must not be shared by several
+visitors with the stored verifier: they would all use the same one. Make a pair per visitor, keep
+the verifier in that visitor's own server-side session, and use a client per request (a client
+also holds the session of whoever signs in):
+
+```go
+pkce, err := foxlogin.NewPKCE()
+visitor.Set("magic_verifier", pkce.CodeVerifier) // the visitor's own server-side session
+_, err = fox.SendMagicLink(ctx, foxlogin.SendMagicLinkInput{
+	Email: email, RedirectURI: "https://your.app/auth/callback", CodeChallenge: pkce.CodeChallenge,
+})
+
+// On https://your.app/auth/callback:
+out, err := fox.HandleMagicLinkRedirect(ctx, req.URL.Query(), visitor.Get("magic_verifier"))
+```
+
+With a `CodeChallenge` the SDK stores nothing. An empty verifier means "use the stored one", so
+send visitors without one back to the sign-in page. `SignInWithMagicLink` and
+`SignInWithMagicLinkCode` take the verifier as `CodeVerifier`. In package `frontend/magiclink` the
+same call is `HandleRedirectWithVerifier`.
+
+**The email was opened on another device.** The person types the six-digit code from the email
+where they asked for the link:
+
+```go
+res, err := fox.SignInWithMagicLinkCode(ctx, foxlogin.SignInWithMagicLinkCodeInput{Email: email, Code: code})
+```
+
+`CodeMagicLinkNotStarted` (`Status` 0, nothing is sent) means this client did not ask for a link,
+or asked more than 15 minutes ago: send a new one. A wrong code is `invalid_code`.
+
+**The link was opened somewhere else.** `HandleRedirect` then fails with `CodeLinkOtherBrowser`
+(`link_other_browser`, 400). Nobody is signed in and the link stays usable: tell the person to
+open it where they asked for it, or to enter the code there.
 
 ### Passkeys
 
@@ -786,12 +837,13 @@ Every failing call returns a `*foxlogin.Error` (works with `errors.As`) carrying
 
 Identifier codes have constants and `foxlogin.HasCode(err, code)` checks them:
 `CodeRequirementsPending` (403), `CodeStrongFactorRequired` (403, `Factors()`),
-`CodeLinkStale` (410), `CodeIdentifierTaken`, `CodeIdentifierChange2FARequired` (end user),
+`CodeLinkStale` (410), `CodeLinkOtherBrowser` (400), `CodeIdentifierTaken`,
+`CodeIdentifierChange2FARequired` (end user),
 `CodeIdentifierChangeRequired` (Management API user update),
 `CodeLastIdentifier`, `CodeRequiredIdentifier` (409), `CodeIdentifiersFrozen` (423),
 `CodeLabelsNotAllowed`, `CodePlanLimit` (402),
-`CodeCustomFieldNotDeletable`, and the local `CodeMissingIdentifier`, `CodeInvalidEmail`,
-`CodeInvalidPhone`, `CodeInvalidUsername`.
+`CodeCustomFieldNotDeletable`, and the local `CodeMagicLinkNotStarted`, `CodeMissingIdentifier`,
+`CodeInvalidEmail`, `CodeInvalidPhone`, `CodeInvalidUsername`.
 
 ## Testing
 

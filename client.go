@@ -34,8 +34,8 @@ func NewClient(opts ClientOptions) (*Client, error) {
 }
 
 // HandleGoogleRedirect handles the query of the page a sign-in returns to (r.URL.Query()): a
-// magic link (fox_magic, see magiclink.HandleRedirect, no state check: the link may be opened
-// in another browser than the one that asked for it), else a social sign-in (see
+// magic link (fox_magic, see magiclink.HandleRedirect; expectedState is not used, the link is
+// bound to this client by its stored verifier), else a social sign-in (see
 // social.HandleRedirect). It returns (nil, nil) when the query is neither.
 func (c *Client) HandleGoogleRedirect(ctx context.Context, query url.Values, expectedState string) (*GoogleRedirectResult, error) {
 	if query.Get("fox_magic") != "" {
@@ -46,10 +46,16 @@ func (c *Client) HandleGoogleRedirect(ctx context.Context, query url.Values, exp
 
 // HandleRedirect handles the query of the page a provider sign-in (Google, Microsoft, GitHub,
 // Apple) or a magic link returns to. It is HandleGoogleRedirect under its general name: see
-// there. A magic link (fox_magic) signs in without a state check, because the link may be
-// opened in another browser than the one that asked for it.
+// there. A magic link (fox_magic) signs in with the verifier SendMagicLink stored; an
+// application that keeps the verifier itself uses HandleMagicLinkRedirect.
 func (c *Client) HandleRedirect(ctx context.Context, query url.Values, expectedState string) (*GoogleRedirectResult, error) {
 	return c.HandleGoogleRedirect(ctx, query, expectedState)
+}
+
+// HandleMagicLinkRedirect is magiclink.HandleRedirectWithVerifier: for an application that
+// keeps the verifier itself. It handles magic-link returns only.
+func (c *Client) HandleMagicLinkRedirect(ctx context.Context, query url.Values, codeVerifier string) (*GoogleRedirectResult, error) {
+	return magiclink.HandleRedirectWithVerifier(ctx, c.FoxLoginFrontend, query, codeVerifier)
 }
 
 // AcceptInvitation is invitations.Accept.
@@ -190,6 +196,11 @@ func (c *Client) SetupTotp(ctx context.Context, in SetupTotpInput) (*TotpSetup, 
 // SignInWithMagicLink is magiclink.SignIn.
 func (c *Client) SignInWithMagicLink(ctx context.Context, in SignInWithMagicLinkInput) (*SignInResult, error) {
 	return magiclink.SignIn(ctx, c.FoxLoginFrontend, in)
+}
+
+// SignInWithMagicLinkCode is magiclink.SignInWithCode.
+func (c *Client) SignInWithMagicLinkCode(ctx context.Context, in SignInWithMagicLinkCodeInput) (*SignInResult, error) {
+	return magiclink.SignInWithCode(ctx, c.FoxLoginFrontend, in)
 }
 
 // SignInWithSms is sms.SignIn.

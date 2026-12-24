@@ -1,9 +1,17 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"strings"
 )
+
+// S256Challenge is the PKCE challenge of a verifier: base64url (no padding) of its SHA-256.
+func S256Challenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
 
 // SetIf adds key to body when the value is not the zero value. The invitation endpoints
 // refuse unknown and null fields, so only what was given is sent.

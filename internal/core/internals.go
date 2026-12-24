@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -32,6 +33,12 @@ type Frontend interface {
 	// by an SDK older than 0.10).
 	SessionID(ctx context.Context) (string, error)
 	Discovery() *Discovery
+	// Storage is the client's session storage, StorageKey the key the session is stored under.
+	Storage() SessionStorage
+	StorageKey() string
+	// MagicLinkMu guards the stored magic-link verifier, so requests made at the same time
+	// share one verifier.
+	MagicLinkMu() *sync.Mutex
 }
 
 var frontendOf func(any) Frontend

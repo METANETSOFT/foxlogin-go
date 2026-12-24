@@ -4,6 +4,32 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.12.1] — 24 December 2026
+
+Fixes magic-link sign-in. Nothing breaks: existing code compiles and runs unchanged.
+
+Tags: `v1.12.1`, `gin/v1.12.1`, `echo/v1.12.1`. `foxlogin.Version` is `"1.12.1"`.
+
+### Fixed
+
+- Magic-link sign-in failed with `400 invalid_code_challenge` in 1.12.0 and earlier, because the
+  SDK did not send the PKCE challenge the server requires. `SendMagicLink` (`magiclink.Send`) now
+  makes a verifier, keeps it in the client's session storage for 15 minutes and sends its
+  challenge; `SignInWithMagicLink`, `HandleRedirect` and `magiclink.HandleRedirect` send the
+  verifier. Existing calls work without a change when the same client, or one with the same
+  storage, asks for the link and handles the return.
+
+### Added
+
+- `SignInWithMagicLinkCode` (`magiclink.SignInWithCode`): sign in with the six-digit code from the
+  same email when it was opened on another device.
+- For web backends that keep the verifier per visitor: `SendMagicLinkInput.CodeChallenge`,
+  `SignInWithMagicLinkInput.CodeVerifier`, `Client.HandleMagicLinkRedirect` and
+  `magiclink.HandleRedirectWithVerifier`, with the existing `NewPKCE`.
+- `CodeLinkOtherBrowser` (`link_other_browser`): the link was opened where it was not asked for.
+  Nobody is signed in and the link stays usable. `CodeMagicLinkNotStarted`
+  (`magic_link_not_started`): this client has no live verifier.
+
 ## [1.12.0] — 16 December 2026
 
 First stable release. Same API as 0.12.0; from now on we follow semantic versioning (breaking
