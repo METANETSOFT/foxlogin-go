@@ -24,7 +24,7 @@ import (
 // featureMethods are methods of the all-in-one Client that live in a feature package.
 var featureMethods = []string{
 	"StartPasskeyRegistration", "ListPasskeys", "GoogleSignInURL", "OAuthSignInURL", "HandleRedirect",
-	"SendMagicLink", "SignInWithMagicLink", "SetupTotp", "EnableSmsMfa", "StepUp", "SendSmsCode",
+	"SendMagicLink", "SignInWithMagicLink", "SignInWithMagicLinkCode", "HandleMagicLinkRedirect", "SetupTotp", "EnableSmsMfa", "StepUp", "SendSmsCode",
 	"SignInWithSms", "HostedSignInURL", "HandleHostedRedirect", "LookupInvitation", "AcceptInvitation",
 }
 

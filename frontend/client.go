@@ -103,6 +103,9 @@ type FoxLoginFrontend struct {
 	// restricted token is kept here, never as the session.
 	pending *pendingRequirements
 
+	// magicLinkMu guards the magic-link verifier in storage (package magiclink).
+	magicLinkMu sync.Mutex
+
 	hostOverrides map[string]string
 	discovery     *core.Discovery
 

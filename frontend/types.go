@@ -83,6 +83,8 @@ const (
 const (
 	CodeStrongFactorRequired        = core.CodeStrongFactorRequired
 	CodeLinkStale                   = core.CodeLinkStale
+	CodeLinkOtherBrowser            = core.CodeLinkOtherBrowser
+	CodeMagicLinkNotStarted         = core.CodeMagicLinkNotStarted
 	CodeRequirementsPending         = core.CodeRequirementsPending
 	CodeIdentifierTaken             = core.CodeIdentifierTaken
 	CodeIdentifierChangeRequired    = core.CodeIdentifierChangeRequired
