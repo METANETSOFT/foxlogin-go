@@ -297,16 +297,24 @@ persist the session (Keychain, Android Keystore, an encrypted file, ...), and pa
 
 ### Sign in with Google
 
+`state` and PKCE are mandatory. A client that serves one user (desktop app, command line) can leave
+both to the SDK (set neither `State` nor `CodeChallenge`, and call `HandleRedirect(ctx, query, "")`
+on the same client or storage). A return that cannot be checked fails with `invalid_state`.
+
 ```go
 // Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
-state := randomState() // keep it in the user's session
+// A web backend keeps state and the PKCE verifier in each visitor's own session.
+state := randomState()
+pkce, err := frontend.NewPKCE()
+// session: state, pkce.CodeVerifier
 http.Redirect(w, r, fox.GoogleSignInURL(foxlogin.GoogleSignInURLInput{
 	RedirectURI: "https://your.app/auth/callback",
-	State:       state,
+	State:         state,
+	CodeChallenge: pkce.CodeChallenge,
 }), http.StatusFound)
 
 // https://your.app/auth/callback
-res, err := fox.HandleGoogleRedirect(ctx, r.URL.Query(), stateFromSession)
+res, err := social.HandleRedirectWithVerifier(ctx, fox.FoxLoginFrontend, r.URL.Query(), stateFromSession, verifierFromSession)
 // res == nil: not a Fox Login return. err: invalid_state, or the fox_error code ("access_denied").
 switch res.Status {
 case "signed_in", "mfa_required", "mfa_setup_required":

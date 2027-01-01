@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- Social sign-in checks `state` and uses PKCE (fox-operations#4043, #3966). The start URLs always
+  carry `state` and an S256 `code_challenge`; without your own values the SDK makes them, keeps
+  them 15 minutes in the client's session storage, and `HandleRedirect` checks `state` and sends
+  the verifier.
+- **Behaviour change:** a provider return that cannot be checked fails with `invalid_state`. If
+  another client or process handles the return, keep `state` yourself and pass it.
+- Web backends: new `CodeChallenge` field of the URL inputs (pass `State` with it),
+  `social.HandleRedirectWithVerifier` and `social.ExchangeCodeWithVerifier`.
+
 ## [1.12.1] — 24 December 2026
 
 Fixes magic-link sign-in. Nothing breaks: existing code compiles and runs unchanged.
