@@ -746,7 +746,7 @@ func TestProvidersMagicLinkAndSmsSecondFactor(t *testing.T) {
 			t.Fatalf("%s url = %s", p, raw)
 		}
 	}
-	if raw, err := c.OAuthSignInURL(foxlogin.OAuthSignInURLInput{Provider: "github", RedirectURI: "https://app.example/cb"}); err != nil || strings.Contains(raw, "state=") || strings.Contains(raw, "country=") {
+	if raw, err := c.OAuthSignInURL(foxlogin.OAuthSignInURLInput{Provider: "github", RedirectURI: "https://app.example/cb"}); err != nil || !strings.Contains(raw, "state=") || strings.Contains(raw, "country=") {
 		t.Fatalf("url = %s, %v", raw, err)
 	}
 	_, err = c.OAuthSignInURL(foxlogin.OAuthSignInURLInput{Provider: "../admin", RedirectURI: "https://app.example/cb"})

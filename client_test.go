@@ -448,8 +448,8 @@ func TestGoogleStartURLCodeExchangeCountryStepAndAppConfig(t *testing.T) {
 	if q.Get("publishable_key") != "pk_live_eu_x" || q.Get("redirect_uri") != "https://a.example/cb" || q.Get("state") != "s1" || q.Get("country") != "TR" {
 		t.Fatalf("query = %v", q)
 	}
-	if strings.Contains(eu.GoogleSignInURL(foxlogin.GoogleSignInURLInput{RedirectURI: "https://a.example/cb"}), "state=") {
-		t.Fatal("state should be left out when empty")
+	if !strings.Contains(eu.GoogleSignInURL(foxlogin.GoogleSignInURLInput{RedirectURI: "https://a.example/cb"}), "state=") {
+		t.Fatal("state is always sent")
 	}
 
 	c, err := foxlogin.NewClient(foxlogin.ClientOptions{PublishableKey: "pk_live_eu_x", BaseURL: srv.URL})
@@ -925,7 +925,7 @@ func TestGoogleProfileRequiredCarriesTheFieldsAndCompleteSendsThem(t *testing.T)
 	if r.Status != "profile_required" || r.Ticket != "fxc_2" || strings.Join(r.Fields, ",") != "username,phone" || r.Country != "DE" {
 		t.Fatalf("redirect = %+v", r)
 	}
-	cr, _ := c.HandleGoogleRedirect(ctx, url.Values{"fox_status": {"country_required"}, "fox_ticket": {"fxc_3"}}, "")
+	cr, _ := c.HandleGoogleRedirect(ctx, url.Values{"fox_status": {"country_required"}, "fox_ticket": {"fxc_3"}, "state": {"s1"}}, "s1")
 	if cr.Status != "country_required" || cr.Ticket != "fxc_3" || cr.Country != "" {
 		t.Fatalf("country_required = %+v", cr)
 	}

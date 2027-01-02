@@ -27,9 +27,13 @@ import (
 type GoogleSignInURLInput struct {
 	// RedirectURI must be one of the application's redirect URLs.
 	RedirectURI string
-	// State is returned unchanged on the redirect URI. Keep it in the user's session and
-	// compare it on return. Optional.
+	// State is returned unchanged on the redirect URI. Optional: without it the SDK makes one
+	// and keeps it for HandleRedirect.
 	State string
+	// CodeChallenge (S256) is for an application that keeps the verifier itself, such as a web
+	// backend (see frontend.NewPKCE): pass State with it, nothing is stored, and pass both
+	// values to HandleRedirectWithVerifier. Optional: without it the SDK keeps a verifier.
+	CodeChallenge string
 	// Country (ISO 3166-1 alpha-2) is used when Google sign-in creates a new user. Optional.
 	Country string
 }
@@ -42,13 +46,23 @@ func GoogleSignInURL(fox *frontend.FoxLoginFrontend, in GoogleSignInURLInput) st
 	q := url.Values{}
 	q.Set("publishable_key", c.Key())
 	q.Set("redirect_uri", in.RedirectURI)
-	if in.State != "" {
-		q.Set("state", in.State)
-	}
+	setStart(c, q, in.State, in.CodeChallenge)
 	if in.Country != "" {
 		q.Set("country", in.Country)
 	}
 	return core.Relocate(c.Discovery().Current(), c.EntryHostNow()+"/v1/oauth/google/start?"+q.Encode())
+}
+
+// setStart adds state and PKCE (mandatory, fox-operations#3966) to a start query.
+func setStart(c core.Frontend, q url.Values, state, challenge string) {
+	state, challenge = prepare(c, state, challenge)
+	if state != "" {
+		q.Set("state", state)
+	}
+	if challenge != "" {
+		q.Set("code_challenge", challenge)
+		q.Set("code_challenge_method", "S256")
+	}
 }
 
 // ExchangeGoogleCode exchanges the fox_code query parameter on the redirect URI for a session,
@@ -67,32 +81,66 @@ func ExchangeGoogleCode(ctx context.Context, fox *frontend.FoxLoginFrontend, cod
 // the fox_region query parameter of the redirect URI ("eu", "tr"). An empty region uses the
 // entry host.
 func ExchangeGoogleCodeInRegion(ctx context.Context, fox *frontend.FoxLoginFrontend, code, region string) (*frontend.SignInResult, error) {
+	return ExchangeCodeWithVerifier(ctx, fox, code, region, "")
+}
+
+// ExchangeCodeWithVerifier is ExchangeGoogleCodeInRegion for every provider with the verifier
+// your application kept; with "" the one the SDK kept is sent. None of the Exchange functions
+// checks state: compare it yourself, or use HandleRedirect.
+func ExchangeCodeWithVerifier(ctx context.Context, fox *frontend.FoxLoginFrontend, code, region, codeVerifier string) (*frontend.SignInResult, error) {
 	c := core.FrontendOf(fox)
+	var stored *pending
+	if codeVerifier == "" {
+		if stored = kept(ctx, c); stored != nil {
+			codeVerifier = stored.V
+		}
+	}
 	host := c.EntryHost(ctx)
 	if region != "" {
 		host = c.HostOf(ctx, region)
 	}
-	return c.CompleteSignIn(ctx, host, "/v1/client/oauth/token", map[string]any{"code": code})
+	body := map[string]any{"code": code}
+	core.SetIf(body, "code_verifier", codeVerifier)
+	res, err := c.CompleteSignIn(ctx, host, "/v1/client/oauth/token", body)
+	if err == nil && stored != nil {
+		_ = c.Storage().Remove(ctx, pendingKey(c))
+	}
+	return res, err
 }
 
 // HandleRedirect handles the query of the page a social sign-in (Google, Microsoft, GitHub,
 // Apple) returns to (r.URL.Query()). It returns (nil, nil) when the query is not a social
 // return (no fox_code, fox_status or fox_error); a magic-link return (fox_magic) is not
 // handled here: see magiclink.HandleRedirect (the all-in-one foxlogin.Client.HandleRedirect
-// handles both). When expectedState is not empty, a different state parameter fails with code
-// invalid_state (400): keep the state passed to OAuthSignInURL / GoogleSignInURL in the user's
-// session and pass it here. fox_error fails with an *Error carrying that code (e.g.
+// handles both). The state parameter must equal expectedState or, when that is empty, the one
+// the SDK kept when it built the start URL; otherwise, or when there is neither, it fails with
+// code invalid_state (400). fox_error fails with an *Error carrying that code (e.g.
 // "access_denied"). Otherwise the fox_code is exchanged at the region that issued it
 // (fox_region), or the new user's next step is returned (country_required, profile_required).
 func HandleRedirect(ctx context.Context, fox *frontend.FoxLoginFrontend, query url.Values, expectedState string) (*frontend.RedirectResult, error) {
+	return HandleRedirectWithVerifier(ctx, fox, query, expectedState, "")
+}
+
+// HandleRedirectWithVerifier is HandleRedirect for an application that keeps the verifier
+// itself (see GoogleSignInURLInput.CodeChallenge).
+func HandleRedirectWithVerifier(ctx context.Context, fox *frontend.FoxLoginFrontend, query url.Values, expectedState, codeVerifier string) (*frontend.RedirectResult, error) {
 	if !query.Has("fox_code") && !query.Has("fox_status") && !query.Has("fox_error") {
 		return nil, nil
 	}
+	if expectedState == "" {
+		if p := kept(ctx, core.FrontendOf(fox)); p != nil {
+			expectedState = p.S
+		}
+	}
+	invalidState := &frontend.Error{Status: 400, Code: "invalid_state", Message: "The sign-in did not start in this browser. Start again."}
 	if expectedState != "" && query.Get("state") != expectedState {
-		return nil, &frontend.Error{Status: 400, Code: "invalid_state", Message: "The sign-in did not start in this browser. Start again."}
+		return nil, invalidState
 	}
 	if e := query.Get("fox_error"); e != "" {
 		return nil, &frontend.Error{Status: 400, Code: e, Message: fmt.Sprintf("The sign-in did not finish (%s).", e), Retryable: e != "access_denied" && e != "email_not_verified"}
+	}
+	if expectedState == "" {
+		return nil, invalidState
 	}
 	switch query.Get("fox_status") {
 	case "country_required":
@@ -106,7 +154,7 @@ func HandleRedirect(ctx context.Context, fox *frontend.FoxLoginFrontend, query u
 		}
 		return &frontend.RedirectResult{Status: "profile_required", Ticket: query.Get("fox_ticket"), Fields: fields, Country: query.Get("fox_country")}, nil
 	}
-	res, err := ExchangeGoogleCodeInRegion(ctx, fox, query.Get("fox_code"), query.Get("fox_region"))
+	res, err := ExchangeCodeWithVerifier(ctx, fox, query.Get("fox_code"), query.Get("fox_region"), codeVerifier)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +197,8 @@ type OAuthSignInURLInput struct {
 	RedirectURI string
 	// State is returned unchanged; keep it in the user's session and pass it to HandleRedirect.
 	State string
+	// CodeChallenge is as in GoogleSignInURLInput.
+	CodeChallenge string
 	// Country is the user's country when your application already knows it. Optional.
 	Country string
 }
@@ -166,9 +216,7 @@ func OAuthSignInURL(fox *frontend.FoxLoginFrontend, in OAuthSignInURLInput) (str
 	q := url.Values{}
 	q.Set("publishable_key", c.Key())
 	q.Set("redirect_uri", in.RedirectURI)
-	if in.State != "" {
-		q.Set("state", in.State)
-	}
+	setStart(c, q, in.State, in.CodeChallenge)
 	if in.Country != "" {
 		q.Set("country", in.Country)
 	}
