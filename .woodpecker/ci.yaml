@@ -1,0 +1,16 @@
+# Runs on our own Woodpecker server instead of GitHub Actions.
+when:
+  - event: pull_request
+  - event: push
+    branch: [main, staging]
+  - event: manual
+
+steps:
+  - name: test
+    image: golang:1.22
+    commands:
+      - test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - go vet ./...
+      - go test -race ./...
+      - (cd gin && go vet ./... && go test -race ./...)
+      - (cd echo && go vet ./... && go test -race ./...)
